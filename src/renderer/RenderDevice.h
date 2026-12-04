@@ -257,6 +257,10 @@ public:
 
    // Swap chain always has at least one output window (OpenGL & DX9 only supports one, DX10+/Metal/Vulkan support multiple)
    vector<VPX::Window*> m_outputWnd;
+   std::atomic<uint32_t> m_diagAncillaryRenders[3] = {};
+   std::atomic<uint32_t> m_diagAncillaryDrawn[3] = {};
+   std::atomic<uint64_t> m_diagAncillaryRenderUs[3] = {};
+   std::atomic<uint64_t> m_diagAncillaryRenderMaxUs[3] = {};
 
    // Capture a mix of window backbuffers (non-null entries in wnd) and offscreen render targets (non-null entries in renderTargets)
    uint32_t CaptureScreenshot(const vector<VPX::Window*>& wnd, const vector<RenderTarget*>& renderTargets, const vector<std::filesystem::path>& filename,
