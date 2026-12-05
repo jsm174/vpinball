@@ -1,0 +1,4 @@
+## Parts library
+
+The install scripts in `tools/mcp-install` add a parts library when `pinball-parts-vpz.zip` is attached to the release they install from (`VPX_PARTS_URL` points them at another copy): the models of the [Blender Pinball Parts library](https://github.com/vbousquet/pinball-parts) (CC BY-SA 4.0) converted to `.vpz` part packs, one pack per part in a folder per category (posts, screws, flipper bats, lane guides, bumpers, switches, bulbs, inserts, kickers), as primitives with flat materials. The zip is unpacked into `library/pinball-parts` of the VPX preferences folder, which survives updates of the application, and that folder is added to `PartLibraryFolders` in the `[Editor]` section of `VPinballX.ini`, so the packs show in the editor's Part Library panel and in `vpx_library list`. The zip is not built from this repository: it is uploaded to the release by hand and stays there across the rolling builds.
+
