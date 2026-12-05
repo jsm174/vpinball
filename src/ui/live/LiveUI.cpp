@@ -1124,7 +1124,7 @@ void LiveUI::BuildOverlayUI()
    m_plumbOverlay.Update();
 
    // Display notification overlays except when script has an unaligned rotation
-   m_notificationOverlay.Update(true, m_overlayFont);
+   m_notificationOverlay.Update(!m_hideNotifications, m_overlayFont);
 
    ImGui::PopFont();
 }
