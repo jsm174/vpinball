@@ -967,8 +967,8 @@ bool Player::ShouldOpenEditorAfterTransition(const bool editorWasOpened, const b
 {
    if (restore != nullptr)
       return restore->editorWasOpened;
-   if (playModeOverride != nullptr && (*playModeOverride == PlayMode::LiveEdit || *playModeOverride == PlayMode::FullEdit))
-      return true;
+   if (playModeOverride != nullptr)
+      return *playModeOverride == PlayMode::LiveEdit || *playModeOverride == PlayMode::FullEdit;
    return editorWasOpened && !targetIsLiveCopy;
 }
 
