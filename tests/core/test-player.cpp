@@ -20,6 +20,13 @@ TEST_CASE("Player table transition editor state")
       CHECK(!Player::ShouldOpenEditorAfterTransition(false, false, &play, nullptr));
    }
 
+   SUBCASE("entering a play or frontend session closes the editor")
+   {
+      const Player::PlayMode frontend = Player::PlayMode::Frontend;
+      CHECK(!Player::ShouldOpenEditorAfterTransition(true, false, &play, nullptr));
+      CHECK(!Player::ShouldOpenEditorAfterTransition(true, false, &frontend, nullptr));
+   }
+
    SUBCASE("other transitions restore the previous editor state")
    {
       CHECK(Player::ShouldOpenEditorAfterTransition(true, false, nullptr, nullptr));
