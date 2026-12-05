@@ -5,6 +5,7 @@
 
 #include "core/editablereg.h"
 #include "core/vpversion.h"
+#include "mcp/McpServer.h"
 #include "core/VPXPluginAPIImpl.h"
 #include "parts/Collection.h"
 #include "plugins/VPXPlugin.h"
@@ -250,6 +251,7 @@ VPApp::VPApp()
 
 VPApp::~VPApp()
 {
+   VPX::MCP::McpServer::Get().Stop();
 #ifdef ENABLE_BGFX
    RenderDevice::ShutdownSharedBackend();
 #endif
@@ -379,4 +381,6 @@ void VPApp::InitInstance(bool isPlay)
 
    g_settingsService.GetAppSettings().SetVersion_VPinball(string(VP_VERSION_STRING_DIGITS), false);
    g_settingsService.GetAppSettings().Save();
+
+   VPX::MCP::McpServer::ApplySettings();
 }

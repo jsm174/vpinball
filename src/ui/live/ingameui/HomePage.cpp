@@ -116,6 +116,7 @@ void HomePage::BuildPage()
 #ifndef __EMSCRIPTEN__
    if (m_player->m_liveUI->m_inGameUI.UsesDesktopRenderer() && !m_player->IsVR())
       AddItem(std::make_unique<InGameUIItem>("Startup Wizard"s, "Configure this machine for Visual Pinball"s, "settings/startup_wizard"s));
+   AddItem(std::make_unique<InGameUIItem>("MCP Server Settings"s, ""s, "settings/mcp"s));
 #endif
 
    AddItem(std::make_unique<InGameUIItem>("System Info"s, ""s, "misc/systeminfo"s));
