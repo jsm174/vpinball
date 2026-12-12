@@ -160,6 +160,30 @@ ArcInfo ComputeArc(Point a, Point b, Point c)
    return arc;
 }
 
+Point BoxCenter(const Mark& box)
+{
+   return { (box.points[0].x + box.points[1].x) * 0.5f, (box.points[0].y + box.points[1].y) * 0.5f };
+}
+
+Point BoxCorner(const Mark& box, int i)
+{
+   const auto& pts = box.points;
+   Point c;
+   switch (i & 3)
+   {
+   case 0: c = pts[0]; break;
+   case 1: c = { pts[1].x, pts[0].y }; break;
+   case 2: c = pts[1]; break;
+   default: c = { pts[0].x, pts[1].y }; break;
+   }
+   if (box.rotation == 0.f)
+      return c;
+   const Point m = BoxCenter(box);
+   const float a = box.rotation * PI_F / 180.f, ca = std::cos(a), sa = std::sin(a);
+   const float dx = c.x - m.x, dy = c.y - m.y;
+   return { m.x + dx * ca - dy * sa, m.y + dx * sa + dy * ca };
+}
+
 std::vector<Point> Flatten(const Mark& mark)
 {
    std::vector<Point> out;
@@ -171,7 +195,7 @@ std::vector<Point> Flatten(const Mark& mark)
    case MarkType::Text: out = pts; break;
    case MarkType::Box:
       if (pts.size() == 2)
-         out = { pts[0], { pts[1].x, pts[0].y }, pts[1], { pts[0].x, pts[1].y }, pts[0] };
+         out = { BoxCorner(mark, 0), BoxCorner(mark, 1), BoxCorner(mark, 2), BoxCorner(mark, 3), BoxCorner(mark, 0) };
       break;
    case MarkType::Circle:
       if (pts.size() == 2)
@@ -226,6 +250,13 @@ float DistanceTo(const Mark& mark, Point p)
    const auto& pts = mark.points;
    if (mark.type == MarkType::Box && pts.size() == 2)
    {
+      if (mark.rotation != 0.f) // into the box's own frame
+      {
+         const Point m = BoxCenter(mark);
+         const float a = -mark.rotation * PI_F / 180.f, ca = std::cos(a), sa = std::sin(a);
+         const float dx = p.x - m.x, dy = p.y - m.y;
+         p = { m.x + dx * ca - dy * sa, m.y + dx * sa + dy * ca };
+      }
       const float x0 = std::min(pts[0].x, pts[1].x), x1 = std::max(pts[0].x, pts[1].x);
       const float y0 = std::min(pts[0].y, pts[1].y), y1 = std::max(pts[0].y, pts[1].y);
       const float dx = std::max({ x0 - p.x, 0.f, p.x - x1 }), dy = std::max({ y0 - p.y, 0.f, p.y - y1 });
@@ -257,6 +288,8 @@ json MarkToJson(const Mark& mark, bool derived)
       j["part"] = mark.part;
    if (!mark.view.is_null())
       j["view"] = mark.view;
+   if (mark.type == MarkType::Box && mark.rotation != 0.f)
+      j["rotation"] = Round2(mark.rotation);
    if (!std::isnan(mark.heightStart))
       j["heightStart"] = Round2(mark.heightStart);
    if (!std::isnan(mark.heightEnd))
@@ -329,6 +362,12 @@ std::string MarkFromJson(const json& j, Mark& mark)
          pts.push_back(p);
       }
       mark.points = std::move(pts);
+   }
+   if (j.contains("rotation") && j["rotation"].is_number())
+   {
+      float r = std::fmod(j["rotation"].get<float>(), 360.f);
+      r = r > 180.f ? r - 360.f : r <= -180.f ? r + 360.f : r;
+      mark.rotation = r;
    }
    if (!PointCountValid(mark.type, mark.points.size()))
    {

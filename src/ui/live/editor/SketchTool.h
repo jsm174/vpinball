@@ -147,6 +147,8 @@ private:
    // Toolbar anchor
    const void* m_barOwner = nullptr;
    ImVec2 m_barPos = ImVec2(0, 0);
+   ImVec2 m_barDrag = ImVec2(0, 0); // where the user dragged the bar, relative to the anchor
+   bool m_barDragging = false;
    Store* m_store = nullptr;
 };
 
