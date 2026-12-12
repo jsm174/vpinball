@@ -47,6 +47,33 @@ void Simplify(const std::vector<Point>& pts, size_t first, size_t last, float to
    }
 }
 
+// Smooths a freehand line: a few passes of a moving average over the points (the window grows with strength 0..1). The window shrinks towards the
+// ends, so the first and last point stay where they are (a line connected to another one stays connected)
+std::vector<Point> SmoothLine(const std::vector<Point>& pts, float strength)
+{
+   const int radius = static_cast<int>(std::lround(std::clamp(strength, 0.f, 1.f) * 10.f));
+   if (radius <= 0 || pts.size() < 3)
+      return pts;
+   std::vector<Point> cur = pts, next = pts;
+   const int n = static_cast<int>(pts.size());
+   for (int pass = 0; pass < 3; pass++)
+   {
+      for (int i = 1; i < n - 1; i++)
+      {
+         const int r = std::min({ radius, i, n - 1 - i });
+         float sx = 0.f, sy = 0.f;
+         for (int k = i - r; k <= i + r; k++)
+         {
+            sx += cur[k].x;
+            sy += cur[k].y;
+         }
+         next[i] = { sx / (2 * r + 1), sy / (2 * r + 1) };
+      }
+      cur = next;
+   }
+   return cur;
+}
+
 constexpr int BOX_ROTATE_HANDLE = 5;
 
 // Control points of a mark for the Edit tool. Circle: 0 center (moves it), 1 rim (radius). Box: 0..3 corners, 4 center (moves it), 5 rotation (beyond the middle of the
@@ -128,7 +155,7 @@ void ApplyHandle(Mark& m, const Mark& orig, int h, Point to)
 
 constexpr const char* TOOL_NAMES[] = { "Pen", "Arrow", "Arc", "Circle", "Box", "Text", "Erase", "Edit" };
 constexpr const char* TOOL_HINTS[] = {
-   "Drag to draw a freehand line. Start on the end of another line to connect to it (green ring).",
+   "Drag to draw a freehand line (the Smooth slider evens it out). Start on the end of another line to connect to it (green ring).",
    "Drag from the tail to the head. Start on the end of another line to connect to it.",
    "Drag start to end, move the mouse to bend the curve, click to set it. Shift+drag continues the last arc smoothly.",
    "Drag from the center to the rim.",
@@ -416,13 +443,14 @@ void Tool::Input(const Env& env)
       case ToolType::Pen:
       {
          const float pxToUnits = Dist(env.unproject(env.mouse), env.unproject(ImVec2(env.mouse.x + 1.f, env.mouse.y)));
-         std::vector<bool> keep(m_points.size(), false);
+         const std::vector<Point> line = SmoothLine(m_points, m_smooth);
+         std::vector<bool> keep(line.size(), false);
          keep.front() = keep.back() = true;
-         Simplify(m_points, 0, m_points.size() - 1, 2.f * pxToUnits * env.dpi, keep);
+         Simplify(line, 0, line.size() - 1, 2.f * pxToUnits * env.dpi, keep);
          std::vector<Point> out;
-         for (size_t i = 0; i < m_points.size(); i++)
+         for (size_t i = 0; i < line.size(); i++)
             if (keep[i])
-               out.push_back(m_points[i]);
+               out.push_back(line[i]);
          if (out.size() >= 2)
             CommitMark(MarkType::Stroke, std::move(out));
          Cancel();
@@ -787,7 +815,10 @@ void Tool::DrawPreview(ImDrawList* drawList, const std::function<ImVec2(Point)>&
    pm.points = m_points;
    switch (m_tool)
    {
-   case ToolType::Pen: pm.type = MarkType::Stroke; break;
+   case ToolType::Pen:
+      pm.type = MarkType::Stroke;
+      pm.points = SmoothLine(m_points, m_smooth); // the preview shows the smoothed line
+      break;
    case ToolType::Arrow: pm.type = MarkType::Arrow; break;
    case ToolType::Box: pm.type = MarkType::Box; break;
    case ToolType::Circle:
@@ -1086,6 +1117,14 @@ void Tool::RenderBar(float dpi)
          ImGui::Checkbox("Show marks", &m_store->m_visible);
          ImGui::SameLine();
          ImGui::Checkbox("Hide done", &m_store->m_hideDone);
+      }
+      if (m_tool == ToolType::Pen)
+      {
+         ImGui::SameLine();
+         ImGui::SetNextItemWidth(110.f * dpi);
+         ImGui::SliderFloat("Smooth", &m_smooth, 0.f, 1.f, "%.2f");
+         if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much the freehand line is smoothed when you draw it: 0 keeps it as drawn, 1 is the smoothest (the ends stay in place). Ctrl+click to type a value.");
       }
       ImGui::SameLine();
       ImGui::Checkbox("Connect", &m_connect);

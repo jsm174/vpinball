@@ -101,6 +101,7 @@ private:
    int m_chainId = 0; // last arc mark made by the tool (Shift continues it)
    // Connecting: a pen / arrow / arc gesture that starts on the end of another mark joins its path
    bool m_connect = true;
+   float m_smooth = 0.4f; // pen: how much the freehand line is smoothed, 0 (as drawn) .. 1
    int m_joinId = 0; // the mark the gesture in progress is connected to
    Point m_joinHint; // the end the mouse is on (drawn as a ring)
    int m_joinHintFrame = -100;
