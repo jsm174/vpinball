@@ -62,6 +62,8 @@ struct Mark
    // Optional heights for ramp / wireform marks (start, end); NaN when not set
    float heightStart = NAN;
    float heightEnd = NAN;
+   // Boxes: rotation in degrees about the box center (the middle of the two stored corners), same angle convention as ArcInfo; the stored corners are the unrotated ones
+   float rotation = 0.f;
 };
 
 // A circular arc through three points
@@ -78,6 +80,9 @@ struct ArcInfo
 };
 
 ArcInfo ComputeArc(Point a, Point b, Point c);
+// Corner i (0..3, in the order of the box outline) of a box mark, rotation applied; the center is where it rotates
+Point BoxCorner(const Mark& box, int i);
+Point BoxCenter(const Mark& box);
 // Points of a mark flattened to a polyline (arcs sampled, circles as a ring), for hit tests and proximity
 std::vector<Point> Flatten(const Mark& mark);
 // Axis aligned bounds of a mark (arcs and circles included in full)

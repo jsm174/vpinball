@@ -567,7 +567,12 @@ def step_collaboration(t):
     un = t.undo()
     check(t.call("vpx_notes", {"action": "list", "request": True, "status": "open"})["count"] == 1, f"undo reopened the request ({un['undone']})")
     t.redo()
-    t.call("vpx_notes", {"action": "delete", "ids": [mark_id, req_id]})
+    box_id = t.call("vpx_notes", {"action": "add", "type": "box", "points": [[300, 800], [500, 900]], "rotation": 30})["added"][0]
+    box = t.call("vpx_notes", {"action": "list", "id": box_id})["marks"][0]
+    check(box["type"] == "box" and box["rotation"] == 30, "a box mark keeps its rotation")
+    t.call("vpx_notes", {"action": "update", "id": box_id, "rotation": 0})
+    check("rotation" not in t.call("vpx_notes", {"action": "list", "id": box_id})["marks"][0], "an unrotated box stores no rotation")
+    t.call("vpx_notes", {"action": "delete", "ids": [mark_id, req_id, box_id]})
     check(t.call("vpx_notes", {"action": "list"})["count"] == 0, "marks deleted")
 
     t.call("vpx_part", {"action": "set", "name": "Wall25", "data": {"height_bottom": 5}})

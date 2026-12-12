@@ -47,12 +47,20 @@ void Simplify(const std::vector<Point>& pts, size_t first, size_t last, float to
    }
 }
 
-// Control points of a mark for the Edit tool. Circle: 0 center (moves it), 1 rim (radius). Box: 0..3 corners, 4 center (moves it). Others: one per stored point
+constexpr int BOX_ROTATE_HANDLE = 5;
+
+// Control points of a mark for the Edit tool. Circle: 0 center (moves it), 1 rim (radius). Box: 0..3 corners, 4 center (moves it), 5 rotation (beyond the middle of the
+// top edge, in the box's own frame). Others: one per stored point
 std::vector<Point> HandlePositions(const Mark& m)
 {
    const auto& p = m.points;
    if (m.type == MarkType::Box && p.size() == 2)
-      return { p[0], { p[1].x, p[0].y }, p[1], { p[0].x, p[1].y }, { (p[0].x + p[1].x) * 0.5f, (p[0].y + p[1].y) * 0.5f } };
+   {
+      const Point c = BoxCenter(m);
+      const float a = m.rotation * 3.14159265f / 180.f;
+      const float reach = std::abs(p[1].y - p[0].y) * 0.5f + 30.f; // up from the center, along the box's own -y
+      return { BoxCorner(m, 0), BoxCorner(m, 1), BoxCorner(m, 2), BoxCorner(m, 3), c, { c.x + std::sin(a) * reach, c.y - std::cos(a) * reach } };
+   }
    return p;
 }
 
@@ -74,12 +82,36 @@ void ApplyHandle(Mark& m, const Mark& orig, int h, Point to)
    }
    if (m.type == MarkType::Box && p.size() == 2)
    {
+      const Point c0 = BoxCenter(orig);
+      if (h == BOX_ROTATE_HANDLE)
+      {
+         // The handle sits along the box's own -y: that direction (-90 deg) is a rotation of 0
+         float deg = std::atan2(to.y - c0.y, to.x - c0.x) * 180.f / 3.14159265f + 90.f;
+         if (ImGui::GetIO().KeyShift) // Shift: steps of 15 degrees
+            deg = std::round(deg / 15.f) * 15.f;
+         deg = std::fmod(deg, 360.f);
+         m.rotation = deg > 180.f ? deg - 360.f : deg <= -180.f ? deg + 360.f : deg;
+         return;
+      }
+      if (h >= 0 && h < 4)
+      {
+         // The opposite corner stays where it is; the dragged corner follows the mouse, and the box keeps its rotation
+         const Point opp = BoxCorner(orig, h + 2);
+         const Point c = { (opp.x + to.x) * 0.5f, (opp.y + to.y) * 0.5f };
+         const float a = -orig.rotation * 3.14159265f / 180.f, ca = std::cos(a), sa = std::sin(a);
+         const float wx = to.x - c.x, wy = to.y - c.y;
+         const float dx = wx * ca - wy * sa, dy = wx * sa + wy * ca; // dragged corner relative to the new center, in the box's frame
+         switch (h)
+         {
+         case 0: p[0] = { c.x + dx, c.y + dy }; p[1] = { c.x - dx, c.y - dy }; break;
+         case 1: p[1].x = c.x + dx; p[0].y = c.y + dy; p[0].x = c.x - dx; p[1].y = c.y - dy; break;
+         case 2: p[1] = { c.x + dx, c.y + dy }; p[0] = { c.x - dx, c.y - dy }; break;
+         default: p[0].x = c.x + dx; p[1].y = c.y + dy; p[1].x = c.x - dx; p[0].y = c.y - dy; break;
+         }
+         return;
+      }
       switch (h)
       {
-      case 0: p[0] = to; break;
-      case 1: p[1].x = to.x; p[0].y = to.y; break;
-      case 2: p[1] = to; break;
-      case 3: p[0].x = to.x; p[1].y = to.y; break;
       default:
       {
          const float dx = to.x - (orig.points[0].x + orig.points[1].x) * 0.5f, dy = to.y - (orig.points[0].y + orig.points[1].y) * 0.5f;
@@ -359,6 +391,7 @@ void Tool::Input(const Env& env)
          break;
       case ToolType::Box:
          CommitMark(MarkType::Box, m_points);
+         m_selected = m_env.store->Marks().back().id; // its handles show, including the one that rotates it
          Cancel();
          break;
       case ToolType::Arc:
@@ -421,8 +454,12 @@ Point Tool::Snap(const Env& env, Point raw, int ignoreMarkId)
       {
          if (m.id == ignoreMarkId || (m.done && env.store->m_hideDone))
             continue;
-         for (const Point& q : HandlePositions(m))
+         const std::vector<Point> hp = HandlePositions(m);
+         for (size_t hi = 0; hi < hp.size(); hi++)
          {
+            if (m.type == MarkType::Box && static_cast<int>(hi) == BOX_ROTATE_HANDLE)
+               continue; // not a point of the shape
+            const Point& q = hp[hi];
             const ImVec2 s = env.project(q);
             if (s.x == FLT_MAX)
                continue;
@@ -539,7 +576,7 @@ void Tool::InputEdit(const Env& env, Point p)
       {
          Mark mark = m_dragOrig;
          if (m_drag == Drag::Handle)
-            ApplyHandle(mark, m_dragOrig, m_dragHandle, p);
+            ApplyHandle(mark, m_dragOrig, m_dragHandle, m_dragOrig.type == MarkType::Box && m_dragHandle == BOX_ROTATE_HANDLE ? env.unproject(env.mouse) : p);
          else
          {
             const float dx = p.x - m_dragStart.x, dy = p.y - m_dragStart.y;
@@ -601,7 +638,11 @@ void Tool::DrawPreview(ImDrawList* drawList, const std::function<ImVec2(Point)>&
                   continue;
                const float r = 5.f * dpi;
                // Arc middle points (odd indices) are round: they bend the curve; the others are square
-               const bool round = mark->type == MarkType::Arc && (i % 2) == 1;
+               const bool rotateHandle = mark->type == MarkType::Box && static_cast<int>(i) == BOX_ROTATE_HANDLE;
+               const bool round = rotateHandle || (mark->type == MarkType::Arc && (i % 2) == 1);
+               if (rotateHandle)
+                  if (const ImVec2 c = project(handles[4]); c.x != FLT_MAX)
+                     drawList->AddLine(c, s, IM_COL32(255, 255, 255, 160), 1.5f * dpi);
                const bool dragged = m_drag == Drag::Handle && m_dragHandle == static_cast<int>(i);
                const ImU32 fill = dragged ? IM_COL32(255, 210, 60, 255) : IM_COL32(255, 255, 255, 255);
                if (round)
@@ -845,12 +886,26 @@ void Tool::RenderBar(float dpi)
    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right))
       m_ctxArmed = false;
 
-   ImGui::SetNextWindowPos(ImVec2(m_barPos.x + 8.f * dpi, m_barPos.y + 8.f * dpi), ImGuiCond_Always);
+   ImGui::SetNextWindowPos(ImVec2(m_barPos.x + 8.f * dpi + m_barDrag.x, m_barPos.y + 8.f * dpi + m_barDrag.y), ImGuiCond_Always);
    ImGui::SetNextWindowBgAlpha(0.92f);
    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
       | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
    if (ImGui::Begin("##SketchBar", nullptr, flags))
    {
+      // Drag the bar by its background (the label and the gaps between the buttons)
+      if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+         m_barDragging = true;
+      if (m_barDragging)
+      {
+         if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+         {
+            m_barDrag.x += ImGui::GetIO().MouseDelta.x;
+            m_barDrag.y += ImGui::GetIO().MouseDelta.y;
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+         }
+         else
+            m_barDragging = false;
+      }
       ImGui::TextUnformatted("Sketch");
       for (int i = 0; i < TOOL_COUNT; i++)
       {
