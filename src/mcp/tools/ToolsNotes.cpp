@@ -127,6 +127,7 @@ void AddNotesTools(std::vector<ToolDef>& tools)
    tools.push_back(ToolDef { "vpx_notes",
          "The sketch layer: marks the user draws on the playfield in the live editor (and that you can draw too), saved in <table>.notes.json next to the table. Marks are in table units (x right, y toward the player) and have a type, a kind (their meaning and colour), an author (user | assistant), a label, and a status (open | done). "
          "Types: stroke (freehand polyline, points in drawing order), arrow (tail, head), circle (center, a point on the rim), box (two opposite corners, optional rotation in degrees about its center), text (one point: a pin with a label), arc (2n+1 points: start, then the middle and end point of each circular arc; chained arcs are continuous: a smooth curve). "
+         "A mark can carry a path id: marks that share the same non zero path id are one connected path (the end of one is the start of the next, in the order of their ids), for instance a pen line that goes on as an arrow or an arc; list reports it. "
          "Kinds: note (grey, general), path (green, where the ball rolls on the playfield), ramp (blue), wireform (purple), wall (white, solid edge or guide), target (yellow, something to hit), hole (orange, scoop / saucer / kicker / sinkhole), problem (red, wrong or remove). path, ramp and wireform marks run in drawing order (the direction the ball travels); ramp and wireform marks may carry heightStart / heightEnd. "
          "'list' returns the marks (filters: author, status, kind, since = only marks changed after that seq, id) with derived data (bounds, length, arc center / radius / angles, circle radius, box size) and the parts each one touches or passes within nearDistance (default 30 units; near:false skips this); also the current seq and the legend. "
          "'add' draws a mark (type, points, kind, label, heightStart, heightEnd), or several at once with marks:[...]; author defaults to assistant. 'update' changes the fields given of the mark id (points replace the whole list). 'done' sets status done (reopen:true sets it back to open) for the mark id or ids. 'delete' removes a mark id, 'clear' removes all (author and onlyDone narrow it). Undoable with vpx_editor undo while the editor is open. "
@@ -138,6 +139,7 @@ void AddNotesTools(std::vector<ToolDef>& tools)
                   { "points", json { { "type", "array" }, { "items", json { { "type", "array" }, { "items", json { { "type", "number" } } } } }, { "description", "Points [[x, y], ...] in table units (add, update)" } } },
                   { "label", Prop("string", "Text of the mark (add, update)") },
                   { "heightStart", Prop("number", "Start height above the playfield, ramp and wireform marks (add, update)") }, { "heightEnd", Prop("number", "End height (add, update)") }, { "rotation", Prop("number", "Box marks: rotation in degrees about the box center (add, update)") },
+                  { "path", Prop("integer", "Path id: marks with the same id are one connected path, 0 or absent for none (add, update)") },
                   { "marks", json { { "type", "array" }, { "items", json { { "type", "object" } } }, { "description", "Several marks to add, each with type, points, kind, label..." } } },
                   { "author", Prop("string", "list / clear filter, or the author of an added mark (default assistant)") }, { "status", Prop("string", "open | done (list filter)") },
                   { "since", Prop("integer", "list: only marks changed after this seq") },
@@ -221,7 +223,7 @@ void AddNotesTools(std::vector<ToolDef>& tools)
                   else
                   {
                      json one = json::object();
-                     for (const char* key : { "type", "kind", "points", "label", "heightStart", "heightEnd", "request", "part", "rotation" })
+                     for (const char* key : { "type", "kind", "points", "label", "heightStart", "heightEnd", "request", "part", "rotation", "path" })
                         if (args.contains(key))
                            one[key] = args[key];
                      specs.push_back(one);
@@ -253,7 +255,7 @@ void AddNotesTools(std::vector<ToolDef>& tools)
                      return ErrorOutput("Unknown mark id"s);
                   Mark mark = *current;
                   json fields = json::object();
-                  for (const char* key : { "type", "kind", "points", "label", "heightStart", "heightEnd", "author", "status", "request", "part", "rotation" })
+                  for (const char* key : { "type", "kind", "points", "label", "heightStart", "heightEnd", "author", "status", "request", "part", "rotation", "path" })
                      if (args.contains(key))
                         fields[key] = args[key];
                   const string err = MarkFromJson(fields, mark);
