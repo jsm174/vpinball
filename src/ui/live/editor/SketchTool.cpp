@@ -47,6 +47,33 @@ void Simplify(const std::vector<Point>& pts, size_t first, size_t last, float to
    }
 }
 
+// Smooths a freehand line: a few passes of a moving average over the points (the window grows with strength 0..1). The window shrinks towards the
+// ends, so the first and last point stay where they are (a line connected to another one stays connected)
+std::vector<Point> SmoothLine(const std::vector<Point>& pts, float strength)
+{
+   const int radius = static_cast<int>(std::lround(std::clamp(strength, 0.f, 1.f) * 10.f));
+   if (radius <= 0 || pts.size() < 3)
+      return pts;
+   std::vector<Point> cur = pts, next = pts;
+   const int n = static_cast<int>(pts.size());
+   for (int pass = 0; pass < 3; pass++)
+   {
+      for (int i = 1; i < n - 1; i++)
+      {
+         const int r = std::min({ radius, i, n - 1 - i });
+         float sx = 0.f, sy = 0.f;
+         for (int k = i - r; k <= i + r; k++)
+         {
+            sx += cur[k].x;
+            sy += cur[k].y;
+         }
+         next[i] = { sx / (2 * r + 1), sy / (2 * r + 1) };
+      }
+      cur = next;
+   }
+   return cur;
+}
+
 constexpr int BOX_ROTATE_HANDLE = 5;
 
 // Control points of a mark for the Edit tool. Circle: 0 center (moves it), 1 rim (radius). Box: 0..3 corners, 4 center (moves it), 5 rotation (beyond the middle of the
@@ -128,8 +155,8 @@ void ApplyHandle(Mark& m, const Mark& orig, int h, Point to)
 
 constexpr const char* TOOL_NAMES[] = { "Pen", "Arrow", "Arc", "Circle", "Box", "Text", "Erase", "Edit" };
 constexpr const char* TOOL_HINTS[] = {
-   "Drag to draw a freehand line.",
-   "Drag from the tail to the head.",
+   "Drag to draw a freehand line (the Smooth slider evens it out). Start on the end of another line to connect to it (green ring).",
+   "Drag from the tail to the head. Start on the end of another line to connect to it.",
    "Drag start to end, move the mouse to bend the curve, click to set it. Shift+drag continues the last arc smoothly.",
    "Drag from the center to the rim.",
    "Drag between two opposite corners.",
@@ -180,13 +207,14 @@ void Tool::Cancel()
 {
    // An edit drag in progress goes back to how the mark was
    if (m_drag != Drag::None && m_dragMoved && m_env.store != nullptr)
-      m_env.store->Replace(m_dragOrig);
+      m_env.store->Restore(m_dragBefore); // the dragged mark and the marks of its path
    m_drag = Drag::None;
    m_dragMoved = false;
    m_phase = Phase::Idle;
    m_points.clear();
    m_owner = nullptr;
    m_tangent = false;
+   m_joinId = 0;
 }
 
 void Tool::Undoable(const std::string& label, std::vector<Mark> before)
@@ -210,6 +238,18 @@ void Tool::CommitMark(MarkType type, std::vector<Point> points, const std::strin
    mark.part = part;
    mark.view = view;
    std::vector<Mark> before = m_env.store->Snapshot();
+   // Connected to the end of another mark: they share a path id (the first mark of a path names it)
+   if (m_joinId != 0 && !request && (type == MarkType::Stroke || type == MarkType::Arrow || type == MarkType::Arc))
+      if (const Mark* joined = m_env.store->Find(m_joinId); joined != nullptr)
+      {
+         mark.path = joined->path != 0 ? joined->path : joined->id;
+         if (joined->path == 0)
+         {
+            Mark first = *joined;
+            first.path = mark.path;
+            m_env.store->Replace(first);
+         }
+      }
    const int id = m_env.store->Add(std::move(mark));
    Undoable("Sketch add", std::move(before));
    m_chainId = type == MarkType::Arc ? id : 0;
@@ -249,6 +289,14 @@ void Tool::Input(const Env& env)
    {
       m_hoverId = env.canStart && !m_textPending ? HitTest(*env.store, env.project, env.mouse, 10.f * env.dpi, env.dpi) : 0;
       m_hoverFrame = ImGui::GetFrameCount();
+   }
+
+   // The end a new line would connect to
+   if (m_phase == Phase::Idle && m_connect && env.canStart && !m_textPending && (m_tool == ToolType::Pen || m_tool == ToolType::Arrow || m_tool == ToolType::Arc))
+   {
+      int joinId;
+      if (FindJoinEnd(env, m_joinHint, joinId))
+         m_joinHintFrame = ImGui::GetFrameCount();
    }
 
    // Right click on a mark (any tool): selects it (control points appear) and arms its menu, opened on release
@@ -314,14 +362,40 @@ void Tool::Input(const Env& env)
          m_textEnv = env;
          m_owner = nullptr;
          return;
-      case ToolType::Pen: m_points = { p }; break;
+      case ToolType::Pen:
+      case ToolType::Arrow:
       case ToolType::Arc:
       {
-         m_tangent = false;
-         if (io.KeyShift && m_chainId != 0)
-            if (const Mark* chain = env.store->Find(m_chainId); chain != nullptr && EndTangent(*chain, m_tangentStart, m_tangentDir))
-               m_tangent = true;
-         m_points = { m_tangent ? m_tangentStart : p, p };
+         // Starting on the end of another mark connects the new line to it
+         Point start = p;
+         m_joinId = 0;
+         if (m_connect)
+         {
+            Point end;
+            int joinId = 0;
+            if (FindJoinEnd(env, end, joinId))
+            {
+               start = end;
+               m_joinId = joinId;
+            }
+         }
+         if (m_tool == ToolType::Arc)
+         {
+            m_tangent = false;
+            // Shift continues the arc the tool made last, or the arc whose end the line is connected to
+            const int chainId = m_joinId != 0 ? m_joinId : m_chainId;
+            if (io.KeyShift && chainId != 0)
+               if (const Mark* chain = env.store->Find(chainId); chain != nullptr && EndTangent(*chain, m_tangentStart, m_tangentDir) && (m_joinId == 0 || Dist(m_tangentStart, start) < 0.01f))
+               {
+                  m_tangent = true;
+                  m_chainId = chainId;
+               }
+            m_points = { m_tangent ? m_tangentStart : start, start };
+         }
+         else if (m_tool == ToolType::Pen)
+            m_points = { start };
+         else
+            m_points = { start, start };
          break;
       }
       default: m_points = { p, p }; break;
@@ -369,13 +443,14 @@ void Tool::Input(const Env& env)
       case ToolType::Pen:
       {
          const float pxToUnits = Dist(env.unproject(env.mouse), env.unproject(ImVec2(env.mouse.x + 1.f, env.mouse.y)));
-         std::vector<bool> keep(m_points.size(), false);
+         const std::vector<Point> line = SmoothLine(m_points, m_smooth);
+         std::vector<bool> keep(line.size(), false);
          keep.front() = keep.back() = true;
-         Simplify(m_points, 0, m_points.size() - 1, 2.f * pxToUnits * env.dpi, keep);
+         Simplify(line, 0, line.size() - 1, 2.f * pxToUnits * env.dpi, keep);
          std::vector<Point> out;
-         for (size_t i = 0; i < m_points.size(); i++)
+         for (size_t i = 0; i < line.size(); i++)
             if (keep[i])
-               out.push_back(m_points[i]);
+               out.push_back(line[i]);
          if (out.size() >= 2)
             CommitMark(MarkType::Stroke, std::move(out));
          Cancel();
@@ -450,9 +525,10 @@ Point Tool::Snap(const Env& env, Point raw, int ignoreMarkId)
    if (env.store->m_visible)
    {
       float best = 14.f * env.dpi;
+      const int ignorePath = m_drag != Drag::None ? m_dragOrig.path : 0; // the marks of the path being dragged move along
       for (const Mark& m : env.store->Marks())
       {
-         if (m.id == ignoreMarkId || (m.done && env.store->m_hideDone))
+         if (m.id == ignoreMarkId || (ignorePath != 0 && m.path == ignorePath) || (m.done && env.store->m_hideDone))
             continue;
          const std::vector<Point> hp = HandlePositions(m);
          for (size_t hi = 0; hi < hp.size(); hi++)
@@ -488,6 +564,35 @@ Point Tool::Snap(const Env& env, Point raw, int ignoreMarkId)
       m_snapFrame = ImGui::GetFrameCount();
    }
    return out;
+}
+
+bool Tool::FindJoinEnd(const Env& env, Point& end, int& markId) const
+{
+   if (env.store == nullptr || !env.store->m_visible)
+      return false;
+   float best = 12.f * env.dpi;
+   bool found = false;
+   for (const Mark& m : env.store->Marks())
+   {
+      Point first, last;
+      if ((m.done && env.store->m_hideDone) || m.request || !OpenEnds(m, first, last))
+         continue;
+      for (const Point& q : { first, last })
+      {
+         const ImVec2 s = env.project(q);
+         if (s.x == FLT_MAX)
+            continue;
+         const float d = DistPx(s, env.mouse);
+         if (d < best)
+         {
+            best = d;
+            end = q;
+            markId = m.id;
+            found = true;
+         }
+      }
+   }
+   return found;
 }
 
 void Tool::BeginDrag(Drag drag, const Mark& mark, const Env& env)
@@ -575,15 +680,48 @@ void Tool::InputEdit(const Env& env, Point p)
       if (m_dragMoved)
       {
          Mark mark = m_dragOrig;
+         float dx = 0.f, dy = 0.f;
          if (m_drag == Drag::Handle)
             ApplyHandle(mark, m_dragOrig, m_dragHandle, m_dragOrig.type == MarkType::Box && m_dragHandle == BOX_ROTATE_HANDLE ? env.unproject(env.mouse) : p);
          else
          {
-            const float dx = p.x - m_dragStart.x, dy = p.y - m_dragStart.y;
+            dx = p.x - m_dragStart.x;
+            dy = p.y - m_dragStart.y;
             for (Point& q : mark.points)
                q = { q.x + dx, q.y + dy };
          }
          store.Replace(mark, false);
+         // The rest of its path follows: moving the mark moves them all, dragging an end that meets another mark drags that end too
+         if (m_dragOrig.path != 0)
+         {
+            const bool endHandle = m_drag == Drag::Handle && !m_dragOrig.points.empty() && (m_dragHandle == 0 || m_dragHandle == static_cast<int>(m_dragOrig.points.size()) - 1)
+               && m_dragHandle < static_cast<int>(mark.points.size());
+            for (const Mark& orig : m_dragBefore)
+            {
+               if (orig.id == m_dragOrig.id || orig.path != m_dragOrig.path)
+                  continue;
+               Mark other = orig;
+               bool changed = false;
+               if (m_drag == Drag::Move)
+               {
+                  for (Point& q : other.points)
+                     q = { q.x + dx, q.y + dy };
+                  changed = true;
+               }
+               else if (endHandle && other.points.size() >= 2)
+               {
+                  const Point from = m_dragOrig.points[m_dragHandle], to = mark.points[m_dragHandle];
+                  for (Point* q : { &other.points.front(), &other.points.back() })
+                     if (Dist(*q, from) < 0.01f)
+                     {
+                        *q = to;
+                        changed = true;
+                     }
+               }
+               if (changed)
+                  store.Replace(other, false);
+            }
+         }
       }
       return;
    }
@@ -618,6 +756,17 @@ void Tool::DrawPreview(ImDrawList* drawList, const std::function<ImVec2(Point)>&
          drawList->AddCircle(s, r, IM_COL32(255, 200, 40, 255), 20, 2.f * dpi);
          drawList->AddLine(ImVec2(s.x - r * 0.5f, s.y), ImVec2(s.x + r * 0.5f, s.y), IM_COL32(255, 200, 40, 255), 1.5f * dpi);
          drawList->AddLine(ImVec2(s.x, s.y - r * 0.5f), ImVec2(s.x, s.y + r * 0.5f), IM_COL32(255, 200, 40, 255), 1.5f * dpi);
+      }
+   }
+   // The end a new line connects to
+   if (ImGui::GetFrameCount() - m_joinHintFrame <= 1 && m_phase == Phase::Idle)
+   {
+      const ImVec2 s = project(m_joinHint);
+      if (s.x != FLT_MAX)
+      {
+         const float r = 9.f * dpi;
+         drawList->AddCircle(s, r, IM_COL32(20, 20, 24, 255), 20, 4.f * dpi);
+         drawList->AddCircle(s, r, IM_COL32(80, 220, 120, 255), 20, 2.f * dpi);
       }
    }
    // Hover (what a click picks) and selection with its control points, in every pane
@@ -666,7 +815,10 @@ void Tool::DrawPreview(ImDrawList* drawList, const std::function<ImVec2(Point)>&
    pm.points = m_points;
    switch (m_tool)
    {
-   case ToolType::Pen: pm.type = MarkType::Stroke; break;
+   case ToolType::Pen:
+      pm.type = MarkType::Stroke;
+      pm.points = SmoothLine(m_points, m_smooth); // the preview shows the smoothed line
+      break;
    case ToolType::Arrow: pm.type = MarkType::Arrow; break;
    case ToolType::Box: pm.type = MarkType::Box; break;
    case ToolType::Circle:
@@ -771,6 +923,15 @@ void Tool::RenderContextMenu(float dpi)
       Env env = m_ctxEnv;
       env.mouse = m_ctxPos;
       StartLabelEdit(env, mark.id, true);
+   }
+   if (mark.path != 0 && ImGui::MenuItem("Disconnect from path"))
+   {
+      m_env = m_ctxEnv;
+      Mark changed = mark;
+      changed.path = 0;
+      std::vector<Mark> before = store->Snapshot();
+      store->Replace(changed);
+      Undoable("Sketch disconnect", std::move(before));
    }
    if (mark.request && ImGui::MenuItem("Not a request"))
    {
@@ -957,6 +1118,18 @@ void Tool::RenderBar(float dpi)
          ImGui::SameLine();
          ImGui::Checkbox("Hide done", &m_store->m_hideDone);
       }
+      if (m_tool == ToolType::Pen)
+      {
+         ImGui::SameLine();
+         ImGui::SetNextItemWidth(110.f * dpi);
+         ImGui::SliderFloat("Smooth", &m_smooth, 0.f, 1.f, "%.2f");
+         if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much the freehand line is smoothed when you draw it: 0 keeps it as drawn, 1 is the smoothest (the ends stay in place). Ctrl+click to type a value.");
+      }
+      ImGui::SameLine();
+      ImGui::Checkbox("Connect", &m_connect);
+      if (ImGui::IsItemHovered())
+         ImGui::SetTooltip("Start a pen line, arrow or arc on the end of another line and they become one path: moving one moves them all, and dragging the shared end drags both.");
       if (m_toggleSnap)
       {
          ImGui::SameLine();

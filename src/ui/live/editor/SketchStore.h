@@ -64,6 +64,8 @@ struct Mark
    float heightEnd = NAN;
    // Boxes: rotation in degrees about the box center (the middle of the two stored corners), same angle convention as ArcInfo; the stored corners are the unrotated ones
    float rotation = 0.f;
+   // Marks that share a path id (non zero) are one connected path: a pen line that goes on as an arrow or an arc, and so on. Moving one moves them all, and dragging the shared end point drags the ends that meet there
+   int path = 0;
 };
 
 // A circular arc through three points
@@ -85,6 +87,8 @@ Point BoxCorner(const Mark& box, int i);
 Point BoxCenter(const Mark& box);
 // Points of a mark flattened to a polyline (arcs sampled, circles as a ring), for hit tests and proximity
 std::vector<Point> Flatten(const Mark& mark);
+// First and last point of an open mark (stroke, arrow, arc), where another mark can be connected; false for the other types
+bool OpenEnds(const Mark& mark, Point& first, Point& last);
 // Axis aligned bounds of a mark (arcs and circles included in full)
 void Bounds(const Mark& mark, Point& min, Point& max);
 // Distance from a point to a mark's drawn shape (0 inside a box or circle)

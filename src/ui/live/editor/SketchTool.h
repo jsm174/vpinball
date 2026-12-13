@@ -84,6 +84,8 @@ private:
    void RenderAskUI(float dpi); // the Ask Assistant menu and the text popup (also while the tool is not active)
    // Snaps a point to the points of the existing marks (except ignoreMarkId), else to the grid / part points; remembers it for the indicator
    Point Snap(const Env& env, Point raw, int ignoreMarkId);
+   // The end point of an open mark (stroke, arrow, arc) close to the mouse, where a new line connects to it as one path; false when none
+   bool FindJoinEnd(const Env& env, Point& end, int& markId) const;
 
    bool m_active = false;
    ToolType m_tool = ToolType::Pen;
@@ -97,6 +99,12 @@ private:
    bool m_tangent = false; // arc continuing the previous one
    Point m_tangentStart, m_tangentDir;
    int m_chainId = 0; // last arc mark made by the tool (Shift continues it)
+   // Connecting: a pen / arrow / arc gesture that starts on the end of another mark joins its path
+   bool m_connect = true;
+   float m_smooth = 0.4f; // pen: how much the freehand line is smoothed, 0 (as drawn) .. 1
+   int m_joinId = 0; // the mark the gesture in progress is connected to
+   Point m_joinHint; // the end the mouse is on (drawn as a ring)
+   int m_joinHintFrame = -100;
 
    // Edit tool: the selected mark with its handles, and the drag in progress
    int m_selected = 0;
