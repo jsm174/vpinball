@@ -133,6 +133,15 @@ bool PointCountValid(MarkType type, size_t count)
    return false;
 }
 
+bool OpenEnds(const Mark& mark, Point& first, Point& last)
+{
+   if ((mark.type != MarkType::Stroke && mark.type != MarkType::Arrow && mark.type != MarkType::Arc) || mark.points.size() < 2)
+      return false;
+   first = mark.points.front();
+   last = mark.points.back();
+   return true;
+}
+
 ArcInfo ComputeArc(Point a, Point b, Point c)
 {
    ArcInfo arc;
@@ -290,6 +299,8 @@ json MarkToJson(const Mark& mark, bool derived)
       j["view"] = mark.view;
    if (mark.type == MarkType::Box && mark.rotation != 0.f)
       j["rotation"] = Round2(mark.rotation);
+   if (mark.path != 0)
+      j["path"] = mark.path;
    if (!std::isnan(mark.heightStart))
       j["heightStart"] = Round2(mark.heightStart);
    if (!std::isnan(mark.heightEnd))
@@ -395,6 +406,8 @@ std::string MarkFromJson(const json& j, Mark& mark)
       mark.part = j["part"].get<std::string>();
    if (j.contains("view") && (j["view"].is_object() || j["view"].is_null()))
       mark.view = j["view"];
+   if (j.contains("path"))
+      mark.path = j["path"].is_number_integer() ? std::max(0, j["path"].get<int>()) : 0;
    if (j.contains("heightStart"))
       mark.heightStart = j["heightStart"].is_number() ? j["heightStart"].get<float>() : NAN;
    if (j.contains("heightEnd"))
