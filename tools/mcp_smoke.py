@@ -596,7 +596,10 @@ def step_collaboration(t):
     check(box["type"] == "box" and box["rotation"] == 30, "a box mark keeps its rotation")
     t.call("vpx_notes", {"action": "update", "id": box_id, "rotation": 0})
     check("rotation" not in t.call("vpx_notes", {"action": "list", "id": box_id})["marks"][0], "an unrotated box stores no rotation")
-    t.call("vpx_notes", {"action": "delete", "ids": [mark_id, req_id, box_id]})
+    seg = t.call("vpx_notes", {"action": "add", "marks": [{"type": "stroke", "points": [[100, 600], [150, 650], [200, 700]], "path": 7}, {"type": "arrow", "points": [[200, 700], [300, 700]], "path": 7}]})["added"]
+    paths = [m.get("path") for m in t.call("vpx_notes", {"action": "list"})["marks"] if m["id"] in seg]
+    check(paths == [7, 7], "two marks share a path id and form one connected path")
+    t.call("vpx_notes", {"action": "delete", "ids": [mark_id, req_id, box_id] + seg})
     check(t.call("vpx_notes", {"action": "list"})["count"] == 0, "marks deleted")
 
     t.call("vpx_part", {"action": "set", "name": "Wall25", "data": {"height_bottom": 5}})
