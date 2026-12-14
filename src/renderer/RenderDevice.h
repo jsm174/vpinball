@@ -258,6 +258,10 @@ public:
 
    // Swap chain always has at least one output window (OpenGL & DX9 only supports one, DX10+/Metal/Vulkan support multiple)
    vector<VPX::Window*> m_outputWnd;
+   std::atomic<uint32_t> m_diagAncillaryRenders[3] = {};
+   std::atomic<uint32_t> m_diagAncillaryDrawn[3] = {};
+   std::atomic<uint64_t> m_diagAncillaryRenderUs[3] = {};
+   std::atomic<uint64_t> m_diagAncillaryRenderMaxUs[3] = {};
 
    // Color output settings, read once when the device is created (BGFX only). All swapchains are created with them, including the ones created
    // later for ancillary windows, which must match the main one: changing them needs a new render device (see Player::CanSwitchTableInPlace)

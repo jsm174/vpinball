@@ -2291,6 +2291,24 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
       m_ancillaryWndLastRT[window] = backBuffer;
    }
 
+   struct DiagTimer
+   {
+      RenderDevice* rd;
+      int index;
+      bool active;
+      uint64_t start = SDL_GetTicksNS();
+      ~DiagTimer()
+      {
+         if (!active)
+            return;
+         const uint64_t us = (SDL_GetTicksNS() - start) / 1000;
+         rd->m_diagAncillaryRenders[index]++;
+         rd->m_diagAncillaryRenderUs[index] += us;
+         if (us > rd->m_diagAncillaryRenderMaxUs[index])
+            rd->m_diagAncillaryRenderMaxUs[index] = us;
+      }
+   } diagTimer { m_renderDevice, static_cast<int>(window) - static_cast<int>(VPXWindowId::VPXWINDOW_Backglass), output.GetMode() == VPX::RenderOutput::OM_WINDOW };
+
    bool isOutputLinear;
    int m_outputX, m_outputY, m_outputW, m_outputH;
    RenderDevice* const rd = m_renderDevice;
@@ -2335,6 +2353,8 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
          break;
    }
    m_ancillaryWndRendered[window].store(rendered, std::memory_order_relaxed);
+   if (rendered && diagTimer.active)
+      rd->m_diagAncillaryDrawn[diagTimer.index]++;
 
    // Area used by the content, turned like it onto the output (to fit the output to it)
    if (vec4 bounds = m_ancillaryRenderSetup.contentBounds; rendered && bounds.z > bounds.x && bounds.w > bounds.y)
