@@ -1,0 +1,22 @@
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+index a07271521..8359cd3ea 100644
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -12315,7 +12315,7 @@ VK_DESTROY
+ 
+ 	bool SwapChainVK::waitForSwapchain()
+ 	{
+-		if (VK_NULL_HANDLE == m_swapChain || !s_renderVK->m_presentWaitSupported || m_lastPresentId == 0)
++		if (VK_NULL_HANDLE == m_swapChain || !s_renderVK->m_presentWaitSupported || m_lastPresentId <= 1)
+ 		{
+ 			return false;
+ 		}
+@@ -12323,7 +12323,7 @@ VK_DESTROY
+ 		VkResult result = vkWaitForPresentKHR(
+ 			s_renderVK->m_device,
+ 			m_swapChain,
+-			m_lastPresentId,
++			m_lastPresentId - 1,
+ 			1000000000ULL);
+ 
+ 		return result == VK_SUCCESS;
