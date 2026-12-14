@@ -1,0 +1,16 @@
+diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
+index 0581aed3c..42838892a 100644
+--- a/src/renderer_d3d12.cpp
++++ b/src/renderer_d3d12.cpp
+@@ -9545,6 +9545,11 @@ namespace bgfx { namespace d3d12
+ 			;
+ 		scd.waitable   = true;
+ 
++		if (this != &s_renderD3D12->mainFrameBuffer() )
++		{
++			scd.bufferCount = bx::max<uint8_t>(scd.bufferCount, 3);
++		}
++
+ 		return scd;
+ 	}
+ 
