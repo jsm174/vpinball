@@ -31,6 +31,13 @@
 #include "nvapi/nvapi.h"
 #endif
 
+#if defined(ENABLE_BGFX) && defined(_MSC_VER)
+#include "nvapi/nvapi.h"
+#include "nvapi/NvApiDriverSettings.h"
+#include <dxgi1_5.h>
+#pragma comment(lib, "dxgi.lib")
+#endif
+
 #include "RenderDevice.h"
 #include "RenderCommand.h"
 #include "Shader.h"
@@ -1178,8 +1185,371 @@ void RenderDevice::ProcessVRScreenshot()
 }
 #endif
 
+class PresentDiag final
+{
+public:
+   enum Section { WaitFrame, Submit, Flip, FlipWithAncillary, FlipWithoutAncillary, BgfxCpu, Gpu, WaitSwapchain, Sleep, Interval, SectionCount };
+
+   void Add(Section section, uint64_t us)
+   {
+      m_sum[section] += us;
+      m_max[section] = max(m_max[section], us);
+      m_count[section]++;
+   }
+
+   void AddInterval(uint64_t us)
+   {
+      Add(Interval, us);
+      size_t bucket = 0;
+      while (bucket < std::size(s_bucketLimits) && us >= s_bucketLimits[bucket])
+         bucket++;
+      m_histogram[bucket]++;
+   }
+
+   void OnFrame(bool vsync, bool vsyncToggled, uint32_t framesInFlight)
+   {
+      m_frames++;
+      if (vsync)
+         m_vsyncFrames++;
+      if (vsyncToggled)
+         m_vsyncToggles++;
+      m_maxFramesInFlight = max(m_maxFramesInFlight, framesInFlight);
+   }
+
+   void OnAncillaryPresent(size_t wndIndex)
+   {
+      if (wndIndex < std::size(m_ancillaryPresents))
+         m_ancillaryPresents[wndIndex]++;
+   }
+
+   static void LogSetup(const RenderDevice* rd, const bgfx::Init& init, bool waitableSwapchain)
+   {
+      const bgfx::Caps* const caps = bgfx::getCaps();
+      PLOGI << std::format("[PresentDiag] backend={} vendor={:#06x} device={:#06x} caps={:#018x} reset={:#010x} swapchain={}x{} {} flags={:#x} maxFrameLatency={} waitable={} videoDriver={}",
+         bgfx::getRendererName(bgfx::getRendererType()), caps->vendorId, caps->deviceId, caps->supported, init.reset, init.swapChain.width, init.swapChain.height,
+         bimg::getName(bimg::TextureFormat::Enum(init.swapChain.formatColor)), init.swapChain.flags, static_cast<int>(init.swapChain.maxFrameLatency), waitableSwapchain,
+         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
+      const Settings& settings = g_settingsService.GetActiveSettings();
+      const auto num = [](auto value) { return static_cast<double>(value); };
+      PLOGI << std::format("[PresentDiag] settings SyncMode={:g} MaxFramerate={:g} MaxPrerenderedFrames={:g} AAFactor={:g} MSAASamples={:g} FXAA={:g} Sharpen={:g} PFReflection={:g} SSRefl={:g} DisableAO={:g} DynamicAO={:g} MaxTexDimension={:g} CompressTextures={:g} UseNVidiaAPI={:g}",
+         num(settings.GetPlayer_SyncMode()), num(settings.GetPlayer_MaxFramerate()), num(settings.GetPlayer_MaxPrerenderedFrames()), num(settings.GetPlayer_AAFactor()),
+         num(settings.GetPlayer_MSAASamples()), num(settings.GetPlayer_FXAA()), num(settings.GetPlayer_Sharpen()), num(settings.GetPlayer_PFReflection()), num(settings.GetPlayer_SSRefl()),
+         num(settings.GetPlayer_DisableAO()), num(settings.GetPlayer_DynamicAO()), num(settings.GetPlayer_MaxTexDimension()), num(settings.GetPlayer_CompressTextures()),
+         num(settings.GetPlayer_UseNVidiaAPI()));
+      int nDisplays = 0;
+      if (SDL_DisplayID* const displays = SDL_GetDisplays(&nDisplays); displays)
+      {
+         for (int i = 0; i < nDisplays; i++)
+         {
+            SDL_Rect bounds = {};
+            SDL_GetDisplayBounds(displays[i], &bounds);
+            const SDL_DisplayMode* const current = SDL_GetCurrentDisplayMode(displays[i]);
+            const SDL_DisplayMode* const desktop = SDL_GetDesktopDisplayMode(displays[i]);
+            const char* const name = SDL_GetDisplayName(displays[i]);
+            PLOGI << std::format("[PresentDiag] display id={} '{}' pos={},{} size={}x{} current={}x{}@{:.3f}Hz desktop={}x{}@{:.3f}Hz scale={:.2f} primary={}", displays[i], name ? name : "?",
+               bounds.x, bounds.y, bounds.w, bounds.h, current ? current->w : 0, current ? current->h : 0, current ? current->refresh_rate : 0.f, desktop ? desktop->w : 0,
+               desktop ? desktop->h : 0, desktop ? desktop->refresh_rate : 0.f, SDL_GetDisplayContentScale(displays[i]), displays[i] == SDL_GetPrimaryDisplay());
+         }
+         SDL_free(displays);
+      }
+      for (size_t i = 0; i < rd->m_outputWnd.size(); i++)
+      {
+         const VPX::Window* const wnd = rd->m_outputWnd[i];
+         SDL_Window* const sdlWnd = wnd->GetCore();
+         int x = 0, y = 0;
+         SDL_GetWindowPosition(sdlWnd, &x, &y);
+         const SDL_WindowFlags flags = SDL_GetWindowFlags(sdlWnd);
+         const RenderTarget* const backBuffer = wnd->GetBackBuffer();
+         const char* const title = SDL_GetWindowTitle(sdlWnd);
+         PLOGI << std::format("[PresentDiag] window #{} '{}' display={} pos={},{} pixels={}x{} backbuffer={}x{} refresh={:.3f}Hz mode={} fullscreen={} borderless={} topmost={} hidden={} minimized={} wcg={}", i,
+            title ? title : "?", SDL_GetDisplayForWindow(sdlWnd), x, y, wnd->GetPixelWidth(), wnd->GetPixelHeight(), backBuffer ? backBuffer->GetWidth() : 0,
+            backBuffer ? backBuffer->GetHeight() : 0, wnd->GetRefreshRate(),
+            wnd->GetWindowMode() == VPX::Window::WindowMode::ExclusiveFullscreen ? "ExclusiveFullscreen"
+               : wnd->GetWindowMode() == VPX::Window::WindowMode::BorderlessFullscreen ? "BorderlessFullscreen" : "Windowed",
+            (flags & SDL_WINDOW_FULLSCREEN) != 0, (flags & SDL_WINDOW_BORDERLESS) != 0, (flags & SDL_WINDOW_ALWAYS_ON_TOP) != 0, (flags & SDL_WINDOW_HIDDEN) != 0,
+            (flags & SDL_WINDOW_MINIMIZED) != 0, wnd->IsWCGDisplay());
+      }
+   }
+
+#if defined(_MSC_VER)
+   static string ReadRegistryString(HKEY root, const wchar_t* key, const wchar_t* name)
+   {
+      DWORD size = 0;
+      if (RegGetValueW(root, key, name, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0)
+         return "?"s;
+      wstring value(size / sizeof(wchar_t), L'\0');
+      if (RegGetValueW(root, key, name, RRF_RT_REG_SZ, nullptr, value.data(), &size) != ERROR_SUCCESS)
+         return "?"s;
+      return MakeString(value.c_str());
+   }
+
+   static void LogWindowsVersion()
+   {
+      static constexpr const wchar_t* versionKey = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+      DWORD ubr = 0;
+      DWORD ubrSize = sizeof(ubr);
+      RegGetValueW(HKEY_LOCAL_MACHINE, versionKey, L"UBR", RRF_RT_REG_DWORD, nullptr, &ubr, &ubrSize);
+      const string build = ReadRegistryString(HKEY_LOCAL_MACHINE, versionKey, L"CurrentBuild");
+      const int buildNumber = atoi(build.c_str());
+      PLOGI << std::format("[PresentDiag] os={} build={}.{} version={} product='{}'", buildNumber >= 22000 ? "Windows 11" : buildNumber >= 10240 ? "Windows 10" : "Windows (older)", build, ubr,
+         ReadRegistryString(HKEY_LOCAL_MACHINE, versionKey, L"DisplayVersion"), ReadRegistryString(HKEY_LOCAL_MACHINE, versionKey, L"ProductName"));
+   }
+
+   static void LogGSyncSettings()
+   {
+      static constexpr const wchar_t* regKey = L"Software\\Microsoft\\DirectX\\UserGpuPreferences";
+      static constexpr const wchar_t* regValue = L"DirectXUserGlobalSettings";
+      DWORD size = 0;
+      if (RegGetValueW(HKEY_CURRENT_USER, regKey, regValue, RRF_RT_REG_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS && size > 0)
+      {
+         wstring value(size / sizeof(wchar_t), L'\0');
+         if (RegGetValueW(HKEY_CURRENT_USER, regKey, regValue, RRF_RT_REG_SZ, nullptr, value.data(), &size) == ERROR_SUCCESS)
+            PLOGI << "[PresentDiag] windows DirectXUserGlobalSettings='" << MakeString(value.c_str()) << '\'';
+      }
+      else
+         PLOGI << "[PresentDiag] windows DirectXUserGlobalSettings not set";
+
+      BOOL allowTearing = FALSE;
+      IDXGIFactory1* factory = nullptr;
+      if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
+      {
+         IDXGIFactory5* factory5 = nullptr;
+         if (SUCCEEDED(factory->QueryInterface(__uuidof(IDXGIFactory5), reinterpret_cast<void**>(&factory5))))
+         {
+            if (FAILED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))))
+               allowTearing = FALSE;
+            factory5->Release();
+         }
+         factory->Release();
+      }
+      PLOGI << "[PresentDiag] dxgi allowTearing=" << (allowTearing != FALSE);
+
+      if (NvAPI_Initialize() != NVAPI_OK)
+      {
+         PLOGI << "[PresentDiag] nvapi not available";
+         return;
+      }
+      NvU32 driverVersion = 0;
+      NvAPI_ShortString branch = {};
+      if (NvAPI_SYS_GetDriverAndBranchVersion(&driverVersion, branch) == NVAPI_OK)
+         PLOGI << std::format("[PresentDiag] nvapi driver={}.{:02} branch={}", driverVersion / 100, driverVersion % 100, branch);
+
+      NvDRSSessionHandle session = nullptr;
+      if (NvAPI_DRS_CreateSession(&session) != NVAPI_OK)
+         return;
+      if (NvAPI_DRS_LoadSettings(session) == NVAPI_OK)
+      {
+         NvDRSProfileHandle baseProfile = nullptr;
+         if (NvAPI_DRS_GetBaseProfile(session, &baseProfile) == NVAPI_OK)
+            LogDRSProfile(session, baseProfile, "global"s);
+
+         wchar_t exePath[MAX_PATH] = {};
+         GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+         const wchar_t* const slash = wcsrchr(exePath, L'\\');
+         const wchar_t* const exeName = slash ? slash + 1 : exePath;
+         NvAPI_UnicodeString appName = {};
+         for (size_t i = 0; exeName[i] && i < NVAPI_UNICODE_STRING_MAX - 1; i++)
+            appName[i] = static_cast<NvU16>(exeName[i]);
+         NVDRS_APPLICATION app = {};
+         app.version = NVDRS_APPLICATION_VER;
+         NvDRSProfileHandle appProfile = nullptr;
+         if (NvAPI_DRS_FindApplicationByName(session, appName, &appProfile, &app) == NVAPI_OK)
+         {
+            NVDRS_PROFILE profile = {};
+            profile.version = NVDRS_PROFILE_VER;
+            NvAPI_DRS_GetProfileInfo(session, appProfile, &profile);
+            LogDRSProfile(session, appProfile, "app '" + MakeString(reinterpret_cast<const wchar_t*>(profile.profileName)) + "' for " + MakeString(exeName));
+         }
+         else
+            PLOGI << "[PresentDiag] nvapi no application profile for " << MakeString(exeName);
+      }
+      NvAPI_DRS_DestroySession(session);
+   }
+
+   static void LogDRSProfile(NvDRSSessionHandle session, NvDRSProfileHandle profile, const string& label)
+   {
+      static constexpr std::pair<NvU32, const char*> ids[] = { { VRR_MODE_ID, "GSyncGlobal" }, { VRRREQUESTSTATE_ID, "VRRRequestState" }, { VRR_APP_OVERRIDE_ID, "GSyncApp" },
+         { VRR_APP_OVERRIDE_REQUEST_STATE_ID, "GSyncAppRequest" }, { VSYNCVRRCONTROL_ID, "VRRControl" }, { VSYNCMODE_ID, "VSync" }, { FRL_FPS_ID, "MaxFrameRate" },
+         { PRERENDERLIMIT_ID, "MaxPrerenderedFrames" } };
+      string line;
+      for (const auto& [id, name] : ids)
+      {
+         NVDRS_SETTING setting = {};
+         setting.version = NVDRS_SETTING_VER;
+         if (NvAPI_DRS_GetSetting(session, profile, id, &setting) != NVAPI_OK)
+         {
+            line += std::format(" {}=unset", name);
+            continue;
+         }
+         line += std::format(" {}={}{}", name, DescribeDRSValue(id, setting.u32CurrentValue), setting.settingLocation == NVDRS_CURRENT_PROFILE_LOCATION ? "" : "(inherited)");
+      }
+      PLOGI << "[PresentDiag] nvapi " << label << ':' << line;
+   }
+
+   static string DescribeDRSValue(NvU32 id, NvU32 value)
+   {
+      if (id == VRR_MODE_ID || id == VRRREQUESTSTATE_ID)
+      {
+         static constexpr const char* names[] = { "Off", "FullscreenOnly", "FullscreenAndWindowed" };
+         return value < std::size(names) ? names[value] : std::format("{:#x}", value);
+      }
+      if (id == VRR_APP_OVERRIDE_ID || id == VRR_APP_OVERRIDE_REQUEST_STATE_ID)
+      {
+         static constexpr const char* names[] = { "Allow", "ForceOff", "Disallow", "ULMB", "FixedRefresh" };
+         return value < std::size(names) ? names[value] : std::format("{:#x}", value);
+      }
+      if (id == VSYNCMODE_ID)
+      {
+         switch (value)
+         {
+         case VSYNCMODE_PASSIVE: return "AppControlled";
+         case VSYNCMODE_FORCEOFF: return "ForceOff";
+         case VSYNCMODE_FORCEON: return "ForceOn";
+         case VSYNCMODE_FLIPINTERVAL2: return "Interval2";
+         case VSYNCMODE_FLIPINTERVAL3: return "Interval3";
+         case VSYNCMODE_FLIPINTERVAL4: return "Interval4";
+         case VSYNCMODE_VIRTUAL: return "Fast";
+         default: break;
+         }
+      }
+      return std::format("{:#x}", value);
+   }
+
+   static string QueryVRRState(const vector<HWND>& windows)
+   {
+      string state;
+      for (size_t i = 0; i < windows.size(); i++)
+      {
+         MONITORINFOEXA info = {};
+         info.cbSize = sizeof(info);
+         if (!GetMonitorInfoA(MonitorFromWindow(windows[i], MONITOR_DEFAULTTONEAREST), &info))
+            continue;
+         NvU32 displayId = 0;
+         NV_GET_VRR_INFO vrr = {};
+         vrr.version = NV_GET_VRR_INFO_VER;
+         if (NvAPI_DISP_GetDisplayIdByDisplayName(info.szDevice, &displayId) != NVAPI_OK)
+            state += std::format(" #{} {} not on nvidia;", i, info.szDevice);
+         else if (NvAPI_Disp_GetVRRInfo(displayId, &vrr) != NVAPI_OK)
+            state += std::format(" #{} {} query failed;", i, info.szDevice);
+         else
+            state += std::format(" #{} {} possible={} requested={} enabled={} inVRRMode={} indicator={};", i, info.szDevice, vrr.bIsVRRPossible != 0, vrr.bIsVRRRequested != 0,
+               vrr.bIsVRREnabled != 0, vrr.bIsDisplayInVRRMode != 0, vrr.bIsVRRIndicatorEnabled != 0);
+      }
+      return state;
+   }
+
+   class VRRMonitor final
+   {
+   public:
+      explicit VRRMonitor(vector<HWND> windows)
+         : m_thread([windows = std::move(windows)](const std::stop_token& stop) { Run(stop, windows); })
+      {
+      }
+
+   private:
+      static void Run(const std::stop_token& stop, const vector<HWND>& windows)
+      {
+         LogWindowsVersion();
+         LogGSyncSettings();
+         string lastState;
+         while (!stop.stop_requested())
+         {
+            const string state = QueryVRRState(windows);
+            if (state != lastState)
+            {
+               PLOGI << "[PresentDiag] vrr:" << state;
+               lastState = state;
+            }
+            for (int i = 0; i < 10 && !stop.stop_requested(); i++)
+               std::this_thread::sleep_for(std::chrono::milliseconds(100));
+         }
+      }
+
+      std::jthread m_thread;
+   };
+
+   static std::unique_ptr<VRRMonitor> StartVRRMonitor(const RenderDevice* rd)
+   {
+      vector<HWND> windows;
+      for (const VPX::Window* const wnd : rd->m_outputWnd)
+         windows.push_back(wnd->GetNativeHWND());
+      return std::make_unique<VRRMonitor>(std::move(windows));
+   }
+#endif
+
+   void Report(RenderDevice* rd, VideoSyncMode syncMode, uint64_t elapsedUs, float latency)
+   {
+      static constexpr const char* syncModeNames[] = { "None", "VSync", "AdaptiveVSync", "FramePacing" };
+      static constexpr const char* windowNames[] = { "Playfield", "Backglass", "ScoreView", "Topper" };
+      const double seconds = static_cast<double>(elapsedUs) / 1000000.;
+      PLOGI << std::format("[PresentDiag] frames={} fps={:.1f} sync={} vsyncFrames={} vsyncToggles={} maxFps={:.1f} playfield={:.3f}Hz windows={} maxFramesInFlight={} latency={:.1f}ms", m_frames,
+         static_cast<double>(m_frames) / seconds, syncModeNames[clamp(static_cast<int>(syncMode), 0, 3)], m_vsyncFrames, m_vsyncToggles, g_pplayer->GetTargetRefreshRate(),
+         rd->m_outputWnd[0]->GetRefreshRate(), rd->m_outputWnd.size(), m_maxFramesInFlight, latency * 1000.f);
+      PLOGI << std::format("[PresentDiag]  avg/max ms: interval {} | waitFrame {} | submit {} | flip {} (bgfxCpu {}, gpu {}) | waitSwapchain {} | sleep {}", Format(Interval),
+         Format(WaitFrame), Format(Submit), Format(Flip), Format(BgfxCpu), Format(Gpu), Format(WaitSwapchain), Format(Sleep));
+      PLOGI << std::format("[PresentDiag]  flip avg/max ms: with ancillary present n={} {} | playfield only n={} {}", m_count[FlipWithAncillary], Format(FlipWithAncillary),
+         m_count[FlipWithoutAncillary], Format(FlipWithoutAncillary));
+      string histogram;
+      for (size_t i = 0; i <= std::size(s_bucketLimits); i++)
+      {
+         if (m_histogram[i] == 0)
+            continue;
+         if (i == 0)
+            histogram += std::format(" <{}:{}", s_bucketLimits[0] / 1000, m_histogram[i]);
+         else if (i == std::size(s_bucketLimits))
+            histogram += std::format(" >={}:{}", s_bucketLimits[i - 1] / 1000, m_histogram[i]);
+         else
+            histogram += std::format(" {}-{}:{}", s_bucketLimits[i - 1] / 1000, s_bucketLimits[i] / 1000, m_histogram[i]);
+      }
+      PLOGI << "[PresentDiag]  frame interval histogram (ms:frames):" << histogram;
+      string ancillary;
+      for (int i = 0; i < 3; i++)
+      {
+         const uint32_t renders = rd->m_diagAncillaryRenders[i].exchange(0);
+         const uint32_t drawn = rd->m_diagAncillaryDrawn[i].exchange(0);
+         const uint64_t renderUs = rd->m_diagAncillaryRenderUs[i].exchange(0);
+         const uint64_t maxUs = rd->m_diagAncillaryRenderMaxUs[i].exchange(0);
+         if (renders == 0)
+            continue;
+         ancillary += std::format(" {} passes={} drawn={} cpu avg/max={:.3f}/{:.3f}ms;", windowNames[i + 1], renders, drawn, static_cast<double>(renderUs) / (1000. * renders),
+            static_cast<double>(maxUs) / 1000.);
+      }
+      for (size_t i = 1; i < rd->m_outputWnd.size() && i < std::size(m_ancillaryPresents); i++)
+      {
+         const char* const title = SDL_GetWindowTitle(rd->m_outputWnd[i]->GetCore());
+         ancillary += std::format(" swapchain #{} '{}' {:.3f}Hz presents={};", i, title ? title : "?", rd->m_outputWnd[i]->GetRefreshRate(), m_ancillaryPresents[i]);
+      }
+      PLOGI << "[PresentDiag]  ancillary:" << (ancillary.empty() ? " none"s : ancillary);
+      *this = PresentDiag();
+   }
+
+private:
+   string Format(Section section) const
+   {
+      return m_count[section] == 0 ? "-"s : std::format("{:.2f}/{:.2f}", static_cast<double>(m_sum[section]) / (1000. * m_count[section]), static_cast<double>(m_max[section]) / 1000.);
+   }
+
+   static constexpr uint64_t s_bucketLimits[] = { 4000, 6000, 7000, 8000, 9000, 10000, 12000, 13000, 14000, 15000, 16000, 17000, 18000, 20000, 25000, 33000, 40000, 50000, 100000 };
+   uint64_t m_sum[SectionCount] = {};
+   uint64_t m_max[SectionCount] = {};
+   uint32_t m_count[SectionCount] = {};
+   uint32_t m_histogram[std::size(s_bucketLimits) + 1] = {};
+   uint32_t m_ancillaryPresents[8] = {};
+   uint32_t m_frames = 0;
+   uint32_t m_vsyncFrames = 0;
+   uint32_t m_vsyncToggles = 0;
+   uint32_t m_maxFramesInFlight = 0;
+};
+
 void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
 {
+   PresentDiag diag;
+   uint64_t diagReportTimestamp = SDL_GetTicksNS() / 1000;
+   uint64_t diagLastSync = 0;
+   size_t diagWindowCount = 0;
+#if defined(_MSC_VER)
+   std::unique_ptr<PresentDiag::VRRMonitor> diagVRR;
+#endif
    uint64_t lastSubmitTimestamp = 0;
    uint64_t lastSyncTimestamp = 0;
    bool bgfxVSync = false; // Is VSync requested on BGFX's Present operation (note that the VSync on Present will only block if the present queue is filled)
@@ -1215,7 +1585,9 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
 
       // wait for a frame to be prepared by the logic thread
       g_pplayer->m_renderProfiler->EnterProfileSection(FrameProfiler::PROFILE_RENDER_WAIT);
+      const uint64_t diagWaitStart = SDL_GetTicksNS() / 1000;
       m_frameReadySem.acquire();
+      const uint64_t diagWaitFrame = SDL_GetTicksNS() / 1000 - diagWaitStart;
       g_pplayer->m_renderProfiler->ExitProfileSection();
 
       if (!m_renderDeviceAlive)
@@ -1308,6 +1680,7 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
       }
          
       // Handle backbuffer resize, surface lost and VSync toggling
+      const bool diagVSyncToggled = bgfxVSync != needsVSync;
       {
          if (bgfxVSync != needsVSync)
          {
@@ -1358,12 +1731,27 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
       }
 #endif
 
+      bool diagAncillaryPresent = false;
       // Lock prepared frame and let BGFX encode it (for PresentMon we consider this as the simulation since ball positions are updated here, this is not true for flipper bats though)
       {
          BEGIN_SPAN(tagSpan, "VPX->BGFX")
          g_pplayer->m_renderProfiler->EnterProfileSection(FrameProfiler::PROFILE_RENDER_SUBMIT);
          std::lock_guard lock(m_frameMutex);
+         const uint64_t diagSubmitStart = SDL_GetTicksNS() / 1000;
+         for (size_t i = 1; i < m_outputWnd.size(); i++)
+         {
+            for (const RenderPass* const pass : m_renderFrame->GetPasses())
+            {
+               if (pass->m_rt == m_outputWnd[i]->GetBackBuffer() && pass->GetCommandCount() > 0)
+               {
+                  diagAncillaryPresent = true;
+                  diag.OnAncillaryPresent(i);
+                  break;
+               }
+            }
+         }
          SubmitRenderFrame();
+         diag.Add(PresentDiag::Submit, SDL_GetTicksNS() / 1000 - diagSubmitStart);
 
          // Handle swapchain resize while we hold the mutex on the render frame and before the backbuffer rendertarget are used for rendering
          for (VPX::Window* wnd : m_outputWnd)
@@ -1425,6 +1813,16 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
          g_pplayer->m_renderProfiler->EnterProfileSection(FrameProfiler::PROFILE_RENDER_FLIP);
          Flip();
          g_pplayer->m_renderProfiler->ExitProfileSection();
+         {
+            const uint64_t diagFlip = SDL_GetTicksNS() / 1000 - now;
+            const bgfx::Stats* const stats = bgfx::getStats();
+            diag.Add(PresentDiag::WaitFrame, diagWaitFrame);
+            diag.Add(PresentDiag::Flip, diagFlip);
+            diag.Add(diagAncillaryPresent ? PresentDiag::FlipWithAncillary : PresentDiag::FlipWithoutAncillary, diagFlip);
+            diag.Add(PresentDiag::BgfxCpu, ((stats->cpuTimeEnd - stats->cpuTimeBegin) * 1000000ULL) / stats->cpuTimerFreq);
+            diag.Add(PresentDiag::Gpu, m_lastGPUFrameLength);
+            diag.OnFrame(needsVSync, diagVSyncToggled, m_lastPresentFrameIdx - stats->gpuFrameNum);
+         }
          // Split time spent in Flip between GPU submission and time spent in GPU present
          if (!(syncMode == VideoSyncMode::VSM_FRAME_PACING && waitableSwapchain))
          {
@@ -1456,7 +1854,9 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
       {
          BEGIN_SPAN(tagSpan, "WaitSC")
          g_pplayer->m_renderProfiler->EnterProfileSection(FrameProfiler::PROFILE_RENDER_WAIT_SC);
+         const uint64_t diagWaitSwapchainStart = SDL_GetTicksNS() / 1000;
          bgfx::waitForSwapchain();
+         diag.Add(PresentDiag::WaitSwapchain, SDL_GetTicksNS() / 1000 - diagWaitSwapchainStart);
          g_pplayer->m_renderProfiler->ExitProfileSection();
          // Evaluate latency as the delay between when we submitted the frame data and when the swapchain has an empty slot (as this denotes that the Present operation has been performed)
          const uint64_t now = SDL_GetTicksNS() / 1000;
@@ -1507,11 +1907,32 @@ void RenderDevice::BGFXDesktopRenderLoop(const bgfx::Init& init)
          {
             // PLOGI << std::format("Soft sleep: {:5.3f}ms", (targetTimeStamp - now) / 1000.);
             uSleep(targetTimeStamp - now);
+            diag.Add(PresentDiag::Sleep, SDL_GetTicksNS() / 1000 - now);
          }
          g_pplayer->m_renderProfiler->ExitProfileSection();
          END_SPAN(tagSpan)
       }
       lastSyncTimestamp = SDL_GetTicksNS() / 1000;
+
+      if (diagLastSync != 0)
+         diag.AddInterval(lastSyncTimestamp - diagLastSync);
+      diagLastSync = lastSyncTimestamp;
+      if (diagWindowCount != m_outputWnd.size())
+      {
+         diagWindowCount = m_outputWnd.size();
+#if defined(_MSC_VER)
+         diagVRR.reset();
+#endif
+         PresentDiag::LogSetup(this, init, waitableSwapchain);
+#if defined(_MSC_VER)
+         diagVRR = PresentDiag::StartVRRMonitor(this);
+#endif
+      }
+      if (lastSyncTimestamp - diagReportTimestamp >= 1000000)
+      {
+         diag.Report(this, syncMode, lastSyncTimestamp - diagReportTimestamp, m_renderLatency);
+         diagReportTimestamp = lastSyncTimestamp;
+      }
 
       {
          // Push present event (used to evaluate input latency) as we have either waited for VSync or performed software FPS throttling
