@@ -2285,8 +2285,6 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
       const int64_t frameInterval = refreshRate > 0. ? static_cast<int64_t>(1000000. / refreshRate) : 0; // Unknown display rate: no throttling
       const int64_t now = static_cast<int64_t>(SDL_GetTicksNS() / 1000);
       int64_t& nextRenderTime = m_ancillaryWndNextRenderTime[window];
-      if (!isAdjusted && !wasAdjusted && backBuffer != nullptr && backBuffer == m_ancillaryWndLastRT[window] && now + frameInterval / 2 < nextRenderTime)
-         return;
       nextRenderTime = clamp(nextRenderTime + frameInterval, now + frameInterval / 2, now + frameInterval + frameInterval / 2);
       m_ancillaryWndLastRT[window] = backBuffer;
    }
