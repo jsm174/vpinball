@@ -49,10 +49,13 @@ void AddPartTools(std::vector<ToolDef>& tools)
                   IEditable* part = FindPart(p, name);
                   if (!part)
                      return ErrorOutput("No part named '"s + name + '\'');
+                  // Read the authored values (the editor shadows the visibility fields with its display state), then give the display state back
                   if (IsEditing(p))
                      p.m_liveUI->m_editorUI.BeginPartEdit(part);
                   string error;
                   const nlohmann::ordered_json doc = PartDoc(part, error);
+                  if (IsEditing(p))
+                     p.m_liveUI->m_editorUI.EndPartEdit(part);
                   if (!error.empty())
                      return ErrorOutput(error);
                   json data = ToJson(doc);
@@ -250,8 +253,15 @@ void AddPartTools(std::vector<ToolDef>& tools)
                   json resolved, mapped = json::object();
                   nlohmann::ordered_json doc;
                   json valueNotes = json::object();
-                  if (const string err = ResolvePartData(part, data, resolved, mapped, doc, valueNotes); !err.empty())
-                     return ErrorOutput(err);
+                  // The doc must hold the authored values: the editor shadows the visibility fields of the parts with its display state
+                  // (a part hidden in the editor reads visible:false), and the doc is loaded back whole, so a display value would become authored
+                  if (IsEditing(p))
+                     p.m_liveUI->m_editorUI.BeginPartEdit(part);
+                  const string resolveError = ResolvePartData(part, data, resolved, mapped, doc, valueNotes);
+                  if (IsEditing(p))
+                     p.m_liveUI->m_editorUI.EndPartEdit(part);
+                  if (!resolveError.empty())
+                     return ErrorOutput(resolveError);
                   json applied = json::array();
                   json spaceChange;
                   if (part->GetItemType() == eItemPartGroup && resolved.contains("space_reference") && resolved["space_reference"].is_number() && IsEditing(p))
@@ -696,10 +706,18 @@ void AddPartTools(std::vector<ToolDef>& tools)
                   }
                   else
                   {
+                     // Read and reload the authored values (the editor shadows the visibility fields with its display state)
+                     const bool editing = IsEditing(p);
+                     if (editing)
+                        p.m_liveUI->m_editorUI.BeginPartEdit(part);
                      string error;
                      nlohmann::ordered_json doc = PartDoc(part, error);
                      if (!error.empty())
+                     {
+                        if (editing)
+                           p.m_liveUI->m_editorUI.EndPartEdit(part);
                         return ErrorOutput(error);
+                     }
                      json patch = json::object();
                      if (rotate != 0.f)
                      {
@@ -745,6 +763,8 @@ void AddPartTools(std::vector<ToolDef>& tools)
                         MergeDoc(doc, patch);
                         ReloadPart(p, part, doc);
                      }
+                     if (editing)
+                        p.m_liveUI->m_editorUI.EndPartEdit(part);
                   }
                   if (dx != 0.f || dy != 0.f)
                   {
@@ -812,7 +832,10 @@ void AddPartTools(std::vector<ToolDef>& tools)
                      string error;
                      nlohmann::ordered_json doc = PartDoc(part, error);
                      if (!error.empty())
+                     {
+                        p.m_liveUI->m_editorUI.EndPartEdit(part);
                         return ErrorOutput(error);
+                     }
                      ApplyPartData(p, part, resolved, doc, applied, warning);
                   }
                   bool windingFixed = false;
