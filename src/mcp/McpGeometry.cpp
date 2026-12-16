@@ -151,6 +151,51 @@ Vertex3Ds ClosestOnTriangle(const Vertex3Ds& p, const Vertex3Ds& a, const Vertex
    return a + ab * (vb * denom) + ac * (vc * denom);
 }
 
+// Closest point of a flat polygon (a wall top or bottom, any outline, convex or not) to p: the projection on its plane when it falls
+// inside the outline (crossing test, as Hit3DPoly::HitTest does), else the nearest point of its edges. A fan from the first vertex
+// is only right for convex outlines: on a curved band (an orbit wall) it covers the whole inside of the curve.
+static Vertex3Ds ClosestOnPolygon(const Vertex3Ds& p, const Vertex3Ds* v, int count)
+{
+   // Newell normal, robust to collinear and slightly non planar vertices
+   Vertex3Ds n(0.f, 0.f, 0.f);
+   for (int i = 0; i < count; i++)
+   {
+      const Vertex3Ds& a = v[i];
+      const Vertex3Ds& b = v[(i + 1) % count];
+      n.x += (a.y - b.y) * (a.z + b.z);
+      n.y += (a.z - b.z) * (a.x + b.x);
+      n.z += (a.x - b.x) * (a.y + b.y);
+   }
+   Vertex3Ds best = v[0];
+   float bestD2 = FLT_MAX;
+   for (int i = 0; i < count; i++)
+   {
+      const Vertex3Ds c = ClosestOnSegment(p, v[i], v[(i + 1) % count]);
+      if (const float d2 = (c - p).LengthSquared(); d2 < bestD2)
+      {
+         bestD2 = d2;
+         best = c;
+      }
+   }
+   const float nLen = n.Length();
+   if (nLen <= 1e-6f)
+      return best; // degenerate (all vertices on a line)
+   n = n * (1.f / nLen);
+   const Vertex3Ds onPlane = p - n * n.Dot(p - v[0]);
+   // Crossing test in the plane, dropping the axis the normal points along most
+   const float ax = fabsf(n.x), ay = fabsf(n.y), az = fabsf(n.z);
+   const auto uv = [&](const Vertex3Ds& q) { return az >= ax && az >= ay ? Vertex2D(q.x, q.y) : ay >= ax ? Vertex2D(q.x, q.z) : Vertex2D(q.y, q.z); };
+   const Vertex2D t = uv(onPlane);
+   bool inside = false;
+   for (int i = 0, j = count - 1; i < count; j = i++)
+   {
+      const Vertex2D a = uv(v[i]), b = uv(v[j]);
+      if ((a.y > t.y) != (b.y > t.y) && t.x < (b.x - a.x) * (t.y - a.y) / (b.y - a.y) + a.x)
+         inside = !inside;
+   }
+   return inside ? onPlane : best;
+}
+
 // Closest point of a collider to p
 static bool GateWireQuad(const HitObject* ho, Vertex3Ds quad[4])
 {
@@ -202,20 +247,7 @@ Vertex3Ds ClosestOnCollider(const HitObject* ho, const Vertex3Ds& p)
    if (const HitTriangle* tri = dynamic_cast<const HitTriangle*>(ho))
       return ClosestOnTriangle(p, tri->m_rgv[0], tri->m_rgv[1], tri->m_rgv[2]);
    if (const Hit3DPoly* poly = dynamic_cast<const Hit3DPoly*>(ho); poly && poly->GetVertexCount() >= 3)
-   {
-      Vertex3Ds best = poly->GetVertices()[0];
-      float bestD = FLT_MAX;
-      for (int i = 1; i + 1 < poly->GetVertexCount(); i++)
-      {
-         const Vertex3Ds c = ClosestOnTriangle(p, poly->GetVertices()[0], poly->GetVertices()[i], poly->GetVertices()[i + 1]);
-         if (const float d = (c - p).Length(); d < bestD)
-         {
-            bestD = d;
-            best = c;
-         }
-      }
-      return best;
-   }
+      return ClosestOnPolygon(p, poly->GetVertices(), poly->GetVertexCount());
    return Vertex3Ds(std::clamp(p.x, bb.left, bb.right), std::clamp(p.y, bb.top, bb.bottom), clampZ(p.z));
 }
 
