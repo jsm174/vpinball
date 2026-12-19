@@ -30,6 +30,8 @@ public:
    // Redoes the last undone record, returning the editor state captured when it was undone (empty if none)
    std::any Redo();
    void Discard();
+   // Binds the history to another table (in-place table switch): the records refer to parts of the previous table, they are dropped
+   void SetTable(PinTable *table);
 
    // History labels for the undo history (index 0: the next record to undo / redo, then going away from it)
    void SetLabel(const string &label); // Complete label of the last record (being recorded, or just ended) (e.g. "Move 3 parts")
@@ -92,7 +94,7 @@ private:
    static bool IsInvertible(const UndoRecord &record);
    void UpdateDirtyAfterMove();
 
-   PinTable *const m_table;
+   PinTable *m_table;
    vector<std::unique_ptr<UndoRecord>> m_undoRecords;
    vector<std::unique_ptr<UndoRecord>> m_redoRecords; // Undone records (the last one is the next to redo)
    uint64_t m_lastRecordId = 0;
