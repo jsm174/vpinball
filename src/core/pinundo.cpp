@@ -159,6 +159,7 @@ void PinUndo::SetTable(PinTable *const table)
    m_nUndoLayer = 0;
    m_undoRecords.clear();
    m_redoRecords.clear();
+   m_changeLog.clear();
    m_table = table;
    m_dirtyState = table->GetPropDirtyState();
    m_cleanpoint = m_dirtyState == SaveDirtyState::Clean ? 0 : NoCleanPoint;
