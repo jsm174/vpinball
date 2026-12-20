@@ -1064,7 +1064,15 @@ elseif(PLATFORM STREQUAL "wasm")
       "${BUILD_LIBS_DIR}"
    )
 
-   target_link_libraries(vpinball PUBLIC
+   # Prototype: third-party libraries as shared modules
+   #
+   # Each entry of VPX_WASM_SIDE_MODULES is <module>=<lib>+<lib>...: the static libraries of BUILD_LIBS_DIR that it names
+   # are linked into lib<module>.so, an Emscripten side module that is fetched and loaded when the page starts, and
+   # vpinball becomes the main module. Libraries that depend on each other in a circle go into one module, and a module
+   # comes after the ones it needs. Libraries not named stay linked into vpinball.
+   set(VPX_WASM_SIDE_MODULES "" CACHE STRING "Third-party libraries built as Emscripten side modules (prototype)")
+
+   set(WASM_STATIC_LIBS
       bgfx
       bimg_encode
       bimg
@@ -1093,19 +1101,105 @@ elseif(PLATFORM STREQUAL "wasm")
       swscale
       x264
       z
+   )
+   set(WASM_SIDE_MODULE_FILES "")
+   foreach(SIDE_MODULE IN LISTS VPX_WASM_SIDE_MODULES)
+      string(REPLACE "=" ";" SIDE_MODULE_PARTS "${SIDE_MODULE}")
+      list(GET SIDE_MODULE_PARTS 0 SIDE_MODULE_NAME)
+      list(GET SIDE_MODULE_PARTS 1 SIDE_MODULE_LIBS)
+      string(REPLACE "+" ";" SIDE_MODULE_LIBS "${SIDE_MODULE_LIBS}")
+      set(SIDE_MODULE_ARCHIVES "")
+      foreach(SIDE_MODULE_LIB IN LISTS SIDE_MODULE_LIBS)
+         list(REMOVE_ITEM WASM_STATIC_LIBS "${SIDE_MODULE_LIB}")
+         list(APPEND SIDE_MODULE_ARCHIVES "${BUILD_LIBS_DIR}/lib${SIDE_MODULE_LIB}.a")
+      endforeach()
+      set(SIDE_MODULE_FILE "${CMAKE_BINARY_DIR}/lib${SIDE_MODULE_NAME}.so")
+      add_custom_command(
+         OUTPUT "${SIDE_MODULE_FILE}"
+         COMMAND "${CMAKE_CXX_COMPILER}" -pthread -fwasm-exceptions -m64 -O2 -sSIDE_MODULE=1
+            -Wl,--whole-archive ${SIDE_MODULE_ARCHIVES} -Wl,--no-whole-archive
+            -Wl,--allow-multiple-definition
+            -o "${SIDE_MODULE_FILE}"
+         DEPENDS ${SIDE_MODULE_ARCHIVES}
+         COMMENT "Linking side module lib${SIDE_MODULE_NAME}.so"
+         VERBATIM)
+      list(APPEND WASM_SIDE_MODULE_FILES "${SIDE_MODULE_FILE}")
+   endforeach()
+   if(WASM_SIDE_MODULE_FILES)
+      add_custom_target(vpx-side-modules DEPENDS ${WASM_SIDE_MODULE_FILES})
+      add_dependencies(vpinball vpx-side-modules)
+      # Without AUTO_JS_LIBRARIES=0, SDL functions that vpinball calls would bind to Emscripten's JavaScript emulation of
+      # SDL 1 (libsdl.js) instead of the SDL3 side module
+      target_link_options(vpinball PUBLIC -sMAIN_MODULE=2 -sAUTO_JS_LIBRARIES=0 -lwebgl.js -lhtml5_webgl.js -legl.js -lhtml5.js -lopenal.js)
+      # Functions of side modules that pause (JSPI) when vpinball calls them: SDL's delays and message boxes give control
+      # back to the browser. A call from one module to another goes through JavaScript, which a pause cannot cross unless
+      # the function is both a suspending import of vpinball and a promising export of its module.
+      # bgfx: its WebGPU backend waits for the browser when it starts, ends and presents a frame (C++ names, * is a wildcard)
+      set(VPX_WASM_SIDE_MODULE_JSPI_FUNCTIONS "SDL_Delay,SDL_DelayNS,SDL_DelayPrecise,SDL_ShowMessageBox,SDL_ShowSimpleMessageBox,_ZN4bgfx4init*,_ZN4bgfx5frame*,_ZN4bgfx8shutdown*,_ZN4bgfx11renderFrame*"
+         CACHE STRING "Side module functions that pause when vpinball calls them")
+      target_link_options(vpinball PUBLIC
+         "-sJSPI_IMPORTS=${VPX_WASM_SIDE_MODULE_JSPI_FUNCTIONS}"
+         "-sJSPI_EXPORTS=${VPX_WASM_SIDE_MODULE_JSPI_FUNCTIONS}"
+         "--post-js=${CMAKE_SOURCE_DIR}/apps/web/side-modules.js")
+      message(STATUS "Side modules: ${VPX_WASM_SIDE_MODULES}")
+   endif()
+
+   # Prototype: plugins as shared modules
+   #
+   # With VPX_WASM_SHARED_PLUGINS, each plugin is a side module in plugins/<name>/ with its plugin.cfg, which gets a
+   # wasm.wasm64 library entry. They are put in the virtual file system, where VPX finds and loads them as it does on
+   # desktop: by scanning its plugins folder. A plugin from outside VPX's tree is then a folder to add, not a build of
+   # VPX.
+   option(VPX_WASM_SHARED_PLUGINS "Build the plugins as Emscripten side modules loaded when VPX runs (prototype)" OFF)
+   set(WASM_PLUGINS AltSound AlphaDMD B2S FlexDMD Inspector Nixie PinMAME PUP Serum UpscaleDMD VNI WMP)
+   set(WASM_PLUGIN_TARGETS "")
+   set(WASM_PLUGIN_FILES "")
+   foreach(WASM_PLUGIN IN LISTS WASM_PLUGINS)
+      if(NOT VPX_WASM_SHARED_PLUGINS)
+         list(APPEND WASM_PLUGIN_TARGETS ${WASM_PLUGIN}Plugin)
+         continue()
+      endif()
+      string(TOLOWER "${WASM_PLUGIN}" WASM_PLUGIN_DIR)
+      set(WASM_PLUGIN_FILE "${CMAKE_BINARY_DIR}/plugins/${WASM_PLUGIN_DIR}/plugin-${WASM_PLUGIN_DIR}.so")
+      # Libraries that only this plugin uses and that are not side modules go into the plugin
+      set(WASM_PLUGIN_ARCHIVES "")
+      if(WASM_PLUGIN STREQUAL "VNI" AND "vni" IN_LIST WASM_STATIC_LIBS)
+         list(APPEND WASM_PLUGIN_ARCHIVES "${BUILD_LIBS_DIR}/libvni.a")
+         list(REMOVE_ITEM WASM_STATIC_LIBS vni)
+      endif()
+      file(READ "${CMAKE_SOURCE_DIR}/plugins/${WASM_PLUGIN_DIR}/plugin.cfg" WASM_PLUGIN_CFG)
+      file(WRITE "${CMAKE_BINARY_DIR}/plugins/${WASM_PLUGIN_DIR}/plugin.cfg" "${WASM_PLUGIN_CFG}\nwasm.wasm64 = \"plugin-${WASM_PLUGIN_DIR}.so\"\n")
+      add_custom_command(
+         OUTPUT "${WASM_PLUGIN_FILE}"
+         COMMAND "${CMAKE_CXX_COMPILER}" -pthread -fwasm-exceptions -m64 -O2 -sSIDE_MODULE=1
+            -Wl,--whole-archive $<TARGET_FILE:${WASM_PLUGIN}Plugin> -Wl,--no-whole-archive ${WASM_PLUGIN_ARCHIVES}
+            -Wl,--allow-multiple-definition
+            -o "${WASM_PLUGIN_FILE}"
+         DEPENDS ${WASM_PLUGIN}Plugin
+         COMMENT "Linking plugin side module plugin-${WASM_PLUGIN_DIR}.so"
+         VERBATIM)
+      list(APPEND WASM_PLUGIN_FILES "${WASM_PLUGIN_FILE}")
+   endforeach()
+   if(VPX_WASM_SHARED_PLUGINS)
+      add_custom_target(vpx-plugin-modules DEPENDS ${WASM_PLUGIN_FILES})
+      add_dependencies(vpinball vpx-plugin-modules)
+      set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/core/player.cpp" APPEND PROPERTY COMPILE_DEFINITIONS VPX_WASM_SHARED_PLUGINS)
+      # vpinball does not know the plugins when it is linked (a plugin can come from outside VPX's tree), so it keeps and
+      # exports all of its C and C++ runtime for them: MAIN_MODULE=1 where the side modules alone need only 2.
+      # MAIN_MODULE=1 also asks for every function of Emscripten's JavaScript libraries (OpenAL, GLFW, its SDL 1...),
+      # which AUTO_JS_LIBRARIES=0 above leaves out on purpose: those stay undefined, and nothing calls them.
+      target_link_options(vpinball PUBLIC
+         -sMAIN_MODULE=1
+         -sERROR_ON_UNDEFINED_SYMBOLS=0
+         -sWARN_ON_UNDEFINED_SYMBOLS=0
+         "--preload-file=${CMAKE_BINARY_DIR}/plugins@/plugins")
+   endif()
+
+   target_link_libraries(vpinball PUBLIC
+      ${WASM_SIDE_MODULE_FILES}
+      ${WASM_STATIC_LIBS}
       m
-      AltSoundPlugin
-      AlphaDMDPlugin
-      B2SPlugin
-      FlexDMDPlugin
-      InspectorPlugin
-      NixiePlugin
-      PinMAMEPlugin
-      PUPPlugin
-      SerumPlugin
-      UpscaleDMDPlugin
-      VNIPlugin
-      WMPPlugin
+      ${WASM_PLUGIN_TARGETS}
    )
 
    target_link_options(vpinball PUBLIC
@@ -1119,7 +1213,8 @@ elseif(PLATFORM STREQUAL "wasm")
       -sDEFAULT_PTHREAD_STACK_SIZE=2MB
       -sPTHREAD_POOL_SIZE=32
       -lidbfs.js
-      -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain,UTF8ToString,stringToUTF8,lengthBytesUTF8
+      # dynCall: used by the inline JavaScript of SDL's audio callback, and not kept by itself when SDL is a side module
+      -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain,UTF8ToString,stringToUTF8,lengthBytesUTF8,dynCall
       -Wl,--allow-multiple-definition
       "--preload-file=${CMAKE_SOURCE_DIR}/src/assets@/assets"
       "--preload-file=${CMAKE_SOURCE_DIR}/src/scripts@/scripts"

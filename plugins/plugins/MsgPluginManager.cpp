@@ -407,6 +407,8 @@ void MsgPluginManager::ScanPluginFolder(std::shared_ptr<MsgModuleLoader> loader,
 #else
    libraryKey = "linux.x64"sv;
 #endif
+#elif defined(__EMSCRIPTEN__)
+   libraryKey = "wasm.wasm64"sv;
 #elif defined(__APPLE__)
 #if defined(TARGET_OS_IOS) && TARGET_OS_IOS
    // Not yet implemented

@@ -1,5 +1,8 @@
 // license:GPLv3+
 
+#ifdef __EMSCRIPTEN__
+#include <dlfcn.h>
+#endif
 #include "core/stdafx.h"
 
 #include <iomanip>
@@ -170,7 +173,7 @@ Player::Player(PinTable *const table, const PlayMode playMode, LoadProgress &loa
    
 #if defined(__LIBVPINBALL__)
    VPinballLib::VPinballLib::SetupStaticPlugins(m_pluginManager);
-#elif defined(__EMSCRIPTEN__)
+#elif defined(__EMSCRIPTEN__) && !defined(VPX_WASM_SHARED_PLUGINS)
    static constexpr struct {
       const char* id;
       void (*load)(uint32_t, const MsgPluginAPI*);
@@ -198,6 +201,13 @@ Player::Player(PinTable *const table, const PlayMode playMode, LoadProgress &loa
       ~SDLModuleLoader() override = default;
       void *Link(const std::string &directory, const std::string &file) override
       {
+#if defined(__EMSCRIPTEN__)
+         // A plugin is a side module in the virtual file system. SDL has no object loading on the web.
+         void *dynamicModule = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+         if (dynamicModule == nullptr)
+            PLOGE << "dlopen failed: " << dlerror();
+         return dynamicModule;
+#else
 #if defined(_MSC_VER) || defined(__MINGW32__)
          SetDllDirectoryW(MakeWString(directory).c_str()); // The paths are UTF-8
 #endif
@@ -206,14 +216,23 @@ Player::Player(PinTable *const table, const PlayMode playMode, LoadProgress &loa
          SetDllDirectory(NULL);
 #endif
          return dynamicModule;
+#endif
       }
       void Unlink(void *dynamicModule) override
       {
+#if defined(__EMSCRIPTEN__)
+         dlclose(dynamicModule);
+#else
          SDL_UnloadObject(static_cast<SDL_SharedObject *>(dynamicModule));
+#endif
       }
       void *GetFunction(void *dynamicModule, const std::string &functionName) override
       {
+#if defined(__EMSCRIPTEN__)
+         return dlsym(dynamicModule, functionName.c_str());
+#else
          return reinterpret_cast<void *>(SDL_LoadFunction(static_cast<SDL_SharedObject *>(dynamicModule), functionName.c_str()));
+#endif
       }
    };
    const auto loader = std::make_shared<SDLModuleLoader>();

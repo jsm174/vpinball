@@ -205,7 +205,7 @@ elseif(PLATFORM STREQUAL "linux")
 elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator" OR PLATFORM STREQUAL "android")
    add_compile_options(-fPIC)
 elseif(PLATFORM STREQUAL "wasm")
-   add_compile_options(-pthread -fwasm-exceptions -m64)
+   add_compile_options(-pthread -fwasm-exceptions -m64 -fPIC)
    add_link_options(-pthread -fwasm-exceptions -m64)
 endif()
 

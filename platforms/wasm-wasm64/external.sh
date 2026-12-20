@@ -33,8 +33,11 @@ echo ""
 
 NUM_PROCS=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 
-export CFLAGS="-pthread -fwasm-exceptions -m64 -msimd128"
-export CXXFLAGS="-pthread -fwasm-exceptions -m64 -msimd128"
+export CFLAGS="-pthread -fwasm-exceptions -m64 -msimd128 -fPIC"
+# -fvisibility-inlines-hidden: in a side module, a call to an inline function that stays visible goes through
+# JavaScript, so that all modules share one copy. That is slow, and fails for functions that take SIMD values.
+# -fvisibility=default has to be given with it: emcc only adds it by itself when no visibility option is passed.
+export CXXFLAGS="-pthread -fwasm-exceptions -m64 -msimd128 -fPIC -fvisibility=default -fvisibility-inlines-hidden"
 export LDFLAGS="-pthread -fwasm-exceptions -m64 -msimd128"
 
 mkdir -p "external/wasm-wasm64/${BUILD_TYPE}"
