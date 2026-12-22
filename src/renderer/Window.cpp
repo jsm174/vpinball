@@ -88,6 +88,19 @@ static void DisableTouchFeedback(HWND hwnd)
 }
 #endif
 
+static bool IsAreaCoveredByDisplays(const SDL_Rect& area)
+{
+   int64_t covered = 0;
+   for (const Window::DisplayConfig& display : Window::GetDisplays())
+   {
+      const SDL_Rect bounds { display.left, display.top, display.videomode.width, display.videomode.height };
+      SDL_Rect overlap;
+      if (SDL_GetRectIntersection(&area, &bounds, &overlap))
+         covered += static_cast<int64_t>(overlap.w) * overlap.h;
+   }
+   return covered >= static_cast<int64_t>(area.w) * area.h;
+}
+
 Window::Window(const int width, const int height)
    : m_windowId(VPXWindowId::VPXWINDOW_Playfield)
    , m_isVR(true)
@@ -170,6 +183,7 @@ Window::Window(const string& title, const Settings& settings, VPXWindowId window
    }
 
    // Setup windowed mode
+   bool spanDisplays = false;
    if (m_windowMode != WindowMode::ExclusiveFullscreen)
    {
       m_screenwidth = selectedDisplay.videomode.GetPixelWidth();
@@ -189,8 +203,22 @@ Window::Window(const string& title, const Settings& settings, VPXWindowId window
          m_height = static_cast<int>(roundf(static_cast<float>(requestedHeight) / selectedDisplay.videomode.pixelDensity));
       }
 
+      if (!allowOversized && m_windowMode == WindowMode::Windowed && m_windowId != VPXWindowId::VPXWINDOW_Playfield
+         && (m_width > selectedDisplay.videomode.width || m_height > selectedDisplay.videomode.height))
+      {
+         const SDL_Rect area { selectedDisplay.left + static_cast<int>(roundf(static_cast<float>(settings.GetWindow_WndX(m_windowId)) / selectedDisplay.videomode.pixelDensity)),
+            selectedDisplay.top + static_cast<int>(roundf(static_cast<float>(settings.GetWindow_WndY(m_windowId)) / selectedDisplay.videomode.pixelDensity)), m_width, m_height };
+         spanDisplays = IsAreaCoveredByDisplays(area);
+         if (spanDisplays)
+         {
+            wnd_x = area.x;
+            wnd_y = area.y;
+            PLOGI << std::format("Window #{} spans multiple displays: {}x{} at {}, {}", (int)m_windowId, m_width, m_height, wnd_x, wnd_y);
+         }
+      }
+
       // Constrain window to screen, except for offscreen capture surfaces
-      if (!allowOversized)
+      if (!allowOversized && !spanDisplays)
       {
          if (m_width > selectedDisplay.videomode.width)
          {
@@ -203,11 +231,14 @@ Window::Window(const string& title, const Settings& settings, VPXWindowId window
             m_height = selectedDisplay.videomode.height;
          }
       }
-      wnd_x += (selectedDisplay.videomode.width - m_width) / 2;
-      wnd_y += (selectedDisplay.videomode.height - m_height) / 2;
+      if (!spanDisplays)
+      {
+         wnd_x += (selectedDisplay.videomode.width - m_width) / 2;
+         wnd_y += (selectedDisplay.videomode.height - m_height) / 2;
+      }
 
       // Restore saved position of non fullscreen windows (saved as a relative position inside the selected display)
-      if ((m_height != selectedDisplay.videomode.height) || (m_width != selectedDisplay.videomode.width))
+      if (!spanDisplays && ((m_height != selectedDisplay.videomode.height) || (m_width != selectedDisplay.videomode.width)))
       {
          Settings::GetRegistry().Register(Settings::GetWindow_WndX_Property(m_windowId)
                ->WithDefault(static_cast<int>(roundf(static_cast<float>((wnd_x - selectedDisplay.left) * selectedDisplay.videomode.pixelDensity)))));
@@ -229,12 +260,12 @@ Window::Window(const string& title, const Settings& settings, VPXWindowId window
    }
 
    // Create the window
-   assert(allowOversized || selectedDisplay.left <= wnd_x);
-   assert(allowOversized || selectedDisplay.top <= wnd_y);
-   assert(fullscreenDisplayMode || allowOversized || (m_width > 0 && m_width <= selectedDisplay.videomode.width));
-   assert(fullscreenDisplayMode || allowOversized || (m_height > 0 && m_height <= selectedDisplay.videomode.height));
-   assert(fullscreenDisplayMode || allowOversized || (wnd_x + m_width) <= (selectedDisplay.left + selectedDisplay.videomode.width));
-   assert(fullscreenDisplayMode || allowOversized || (wnd_y + m_height) <= (selectedDisplay.top + selectedDisplay.videomode.height));
+   assert(allowOversized || spanDisplays || selectedDisplay.left <= wnd_x);
+   assert(allowOversized || spanDisplays || selectedDisplay.top <= wnd_y);
+   assert(fullscreenDisplayMode || allowOversized || spanDisplays || (m_width > 0 && m_width <= selectedDisplay.videomode.width));
+   assert(fullscreenDisplayMode || allowOversized || spanDisplays || (m_height > 0 && m_height <= selectedDisplay.videomode.height));
+   assert(fullscreenDisplayMode || allowOversized || spanDisplays || (wnd_x + m_width) <= (selectedDisplay.left + selectedDisplay.videomode.width));
+   assert(fullscreenDisplayMode || allowOversized || spanDisplays || (wnd_y + m_height) <= (selectedDisplay.top + selectedDisplay.videomode.height));
    SDL_PropertiesID props;
    if (g_isMobile && g_isIOS) // Window is already externally created
    {
